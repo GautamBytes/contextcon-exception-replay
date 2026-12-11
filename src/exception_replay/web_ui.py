@@ -700,8 +700,9 @@ function renderRevisions() {
   tbody.innerHTML = (SNAPSHOT.revisions || []).map(r => {
     let badge = `<span class="badge b-muted">${esc(r.approval_status)}</span>`;
     if (r.approval_status === 'revoked') badge = `<span class="badge b-impact">Revoked (Retires Older Rule)</span>`;
-    else if (r.is_latest_approved) badge = `<span class="badge b-approve">Active Approved Rule</span>`;
     else if (r.is_superseded) badge = `<span class="badge b-stale">Superseded · Preserved for Audit</span>`;
+    else if (r.is_expired) badge = `<span class="badge b-muted">Expired Bulletin</span>`;
+    else if (r.is_latest_approved) badge = `<span class="badge b-approve">Active Approved Rule</span>`;
     else if (r.approval_status === 'draft_pending_ops') badge = `<span class="badge b-hold">Unapproved Draft (Holds Returns)</span>`;
     return `
       <tr>

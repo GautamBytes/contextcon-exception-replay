@@ -342,6 +342,15 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(by_did_v3["DEC-RET-0003"]["after"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
         self.assertEqual(by_did_v3["DEC-RET-0003"]["delta_status"], ReplayDeltaStatus.IMPACTED_OUTCOME_CHANGED.value)
 
+        # Verify generated audit report labels expired EXC-TP-220 v1 as EXPIRED (never ACTIVE)
+        snap_after_v3 = auditor.load_workspace_snapshot()
+        tp_rev = next(r for r in snap_after_v3["revisions"] if r["exception_id"] == "EXC-TP-220")
+        self.assertTrue(tp_rev["is_expired"])
+        self.assertFalse(tp_rev["is_latest_approved"])
+        report = auditor.generate_audit_report()
+        self.assertIn("| `EXC-TP-220` | v1 | approved (EXPIRED) |", report["markdown"])
+        self.assertNotIn("| `EXC-TP-220` | v1 | approved (ACTIVE) |", report["markdown"])
+
         # 7. Verify Operator UI serves live Meko snapshot & audit reconstruction cleanly
         srv = create_server(host="127.0.0.1", port=0, datapack_name=dp)
         ui_port = srv.server_address[1]

@@ -32,6 +32,7 @@ from .models import (
 )
 from .policy import (
     LoadedRevision,
+    _parse_iso,
     effective_governing_revisions,
     evaluate_return_policy,
     latest_approved_revisions_by_exception,
@@ -990,15 +991,22 @@ class AuditReplayAgent:
         except MekoConnectionError:
             meko_st = {"running": True, "server_info": client.server_info}
 
+        now_dt = _parse_iso(now_iso) or datetime.now(timezone.utc)
         rev_dicts = []
         for lr in revisions:
             gov = governing.get(lr.revision.exception_id)
             lat = latest_approved.get(lr.revision.exception_id)
-            is_latest = lat is not None and lat.revision.revision == lr.revision.revision
+            eff_until = _parse_iso(lr.revision.effective_until)
+            is_expired = eff_until is not None and now_dt > eff_until
             is_superseded = (
                 lr.revision.approval_status == ApprovalStatus.APPROVED.value
                 and gov is not None
                 and lr.revision.revision < gov.revision.revision
+            )
+            is_latest = (
+                lat is not None
+                and lat.revision.revision == lr.revision.revision
+                and not is_expired
             )
             rev_dicts.append(
                 {
@@ -1008,6 +1016,7 @@ class AuditReplayAgent:
                     "conversation_id": lr.conversation_id,
                     "promoted": lr.promoted,
                     "is_latest_approved": is_latest,
+                    "is_expired": is_expired,
                     "is_superseded": is_superseded,
                 }
             )
@@ -1579,6 +1588,8 @@ class AuditReplayAgent:
             state_badge = rev["approval_status"]
             if rev.get("is_superseded"):
                 state_badge += " (SUPERSEDED)"
+            elif rev.get("is_expired"):
+                state_badge += " (EXPIRED)"
             elif rev.get("is_latest_approved"):
                 state_badge += " (ACTIVE)"
             lines.append(
