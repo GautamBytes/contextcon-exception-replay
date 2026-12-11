@@ -57,15 +57,43 @@ PYTHONPATH=src python3 -m exception_replay.cli test-fault --decision-id DEC-RET-
 ```
 Result: `run_state="DEPENDENCY_FAILED"`, `outcome="HOLD_FOR_REVIEW"`, `applied_exception=null`.
 
-## 6. Automated Test Suite (10 / 10 Passing)
+## 6. Automated Test Suite (13 / 13 Passing — Full Dual-Backend & Lightweight Meko-Only)
+
+Command (full Meko + live YugabyteDB YSQL):
+```sh
+YUGABYTE_YSQLSH=/path/to/yugabyte-2026.1.3.2/bin/ysqlsh YUGABYTE_HOST=127.0.0.1 YUGABYTE_PORT=15439 YUGABYTE_TEST_SCHEMA=exception_replay_test \
+  PYTHONPATH=src python3 -m unittest tests/test_exception_replay.py -v
+```
+
+Result: **Ran 13 tests in 26.749s — OK**:
+- **Policy & Governed Learning unit regressions (8)**: unpromoted/unattributed approval hold, effective `v2` revocation retiring `v1` without fallback, pre-effective future `v2` not hiding live `v1`, contradictory duplicate revision hold, `v2` lot narrowing, near-match SKU/supplier rejection, missing/ambiguous/draft/expired/conflicting checks, and governed learning fail-closed guardrails (paraphrase resolution, unpromoted fail-closed, near-match qualifier conflict, cross-supplier collision, effective revocation without fallback, conflicting mappings hold).
+- **Live Meko integration test (1)**: 13/3/5 gate, Meko server restart, post-restart `v2` enforcement, newly effective `v3` expansion restoring `DEC-RET-0002` (0% fee under `v3`) while preserving `v1` artifact, expired `EXC-TP-220` labeled `EXPIRED` in report, hardened Operator UI (HTTP 415/403/400 + zero `onclick=`), live messy-intake hold → operator approval/promotion (`MAP-NB-4402-WH01`) → fresh session held-out paraphrase resolution with audit trace & verified SHA-256 learning artifact → near-match hold, and fail-closed fault check.
+- **Live YugabyteDB YSQL integration tests (4)**:
+  1. Parameterized schema creation, snapshot sync, SQL affected-decision query, durable `mark_reconciled` transition.
+  2. Two-batch `DISTINCT ON (decision_id)` live queue deduplication (preserving both historical replay batches while clearing resolved `DEC-RET-0002` and keeping today's follow-up queue at 3).
+  3. **Selective-vs-full replay equivalence (`v2` narrowing & `v3` expansion)**: parameterized selective YSQL skipped unrelated ValveCraft/BeltLine/ThermaPro decisions while selecting `DEC-RET-0013` (previously `STANDARD_POLICY_RETURN`, `applied_exception_id=NULL`) and unresolved raw holds (`DEC-RET-RAW-14`), achieving **100% exact outcome equivalence** against full replay on `v2` narrowing (`["DEC-RET-0002", "DEC-RET-0003"]`) and `v3` expansion (`["DEC-RET-0003", "DEC-RET-0013"]` with `DEC-RET-0013` newly promoted to `APPROVE_EXCEPTION_RETURN` under `v3`), plus verified `full_fallback` when scope is broad or YSQL index is incomplete.
+  4. **Crash/resume across the vulnerable Meko-write / SQL-ack boundary & live operator reconciliation**: injected a controlled crash after Meko write and before SQL ack on `DEC-RET-0002` of job `ybjob-crash-proof`, verified YSQL checkpoint `RUNNING` (`DEC-RET-0001=COMPLETED`, `0002=PENDING`, `0003=PENDING`), recorded a newer post-crash `v3` revision before resuming, and verified resume finished `COMPLETED` with `already_completed_count=1`, `reused_existing_meko_count=1`, `replayed_now_count=1`, frozen `v2` snapshot preserved (`impacted=["DEC-RET-0002", "DEC-RET-0003"]`), **zero duplicate Meko conversations**, **zero skipped decisions**, plus live `reconcile_decision_with_evidence` writing verifiable Meko `ops_reconciliation` artifacts and returning `idempotent_retry=True` on retry (both Python and `POST /api/reconcile` HTTP with 403 cross-origin check).
+
+## 7. Reproducible 50-Case Held-Out A/B/C Evaluation (`eval-abc`)
 
 Command:
 ```sh
-YUGABYTE_YSQLSH=/path/to/yugabyte-2026.1.3.2/bin/ysqlsh YUGABYTE_HOST=127.0.0.1 YUGABYTE_PORT=15439 YUGABYTE_TEST_SCHEMA=exception_replay_test \
-  python3 -m unittest tests/test_exception_replay.py -v
+PYTHONPATH=src python3 -m exception_replay.cli eval-abc > docs/eval-abc-results.json
 ```
 
-Result: **Ran 10 tests in 10.387s — OK**:
-- Policy regression tests: unpromoted/unattributed approval hold, effective `v2` revocation retiring `v1` without fallback, pre-effective future `v2` not hiding live `v1`, contradictory duplicate revision hold, `v2` lot narrowing, near-match SKU/supplier rejection, missing/ambiguous/draft/expired/conflicting checks.
-- Live Meko integration test: 13/3/5 gate, Meko server restart, post-restart `v2` enforcement, newly effective `v3` expansion restoring `DEC-RET-0002` (0% fee under `v3`) while preserving `v1` artifact, hardened Operator UI (HTTP 415/403/400 + zero `onclick=`), and fail-closed fault check.
-- Live YugabyteDB YSQL integration tests (2): schema creation, snapshot sync, SQL affected-decision query, durable `mark_reconciled` transition, and two-batch `DISTINCT ON (decision_id)` live queue deduplication (preserving both historical replay batches while clearing resolved `DEC-RET-0002` and keeping today's follow-up queue at 3).
+Split: 6 separate seed holds created 8 governed mapping revisions (4 active approved/promoted including 1 conflicting warehouse pair, 1 expired, 1 revoked via `v2`, 1 unapproved draft). 50 held-out cases across 8 categories (zero held-out tuning; synthetic manual triage baseline `3.5 min/hold`). Saved artifact: [eval-abc-results.json](eval-abc-results.json).
+
+| Arm | Exact Outcome Match | Correct Assisted Resolutions | Unnecessary Holds | False Approvals | Total Manual Holds | Est. Reviewer Minutes |
+|---|---:|---:|---:|---:|---:|---:|
+| **A** (Normalized exact lookup, same approved facts) | `26/50` | `2/26` | `24/26` | `0/30` | `48/50` | `168.0` |
+| **B** (Current workflow, learned mappings disabled) | `24/50` | `0/26` | `26/26` | `0/30` | `50/50` | `175.0` |
+| **C** (Meko Collective Memory learning enabled) | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5` |
+
+Honest conservative miss in Arm C: `EVAL-020` (`"ValveCraft 8810 brass check valve surplus stock return"`) triggered the cross-supplier `"surplus"` entity guard and held for review instead of resolving to `STANDARD_POLICY_RETURN` (retained intentionally with zero held-out tuning).
+
+## 8. Real Headless Chrome Browser Verification (Reload + Learning + Reconciliation)
+
+Verified live against an isolated datapack, fresh YSQL schema, and ephemeral UI port in headless Google Chrome (CDP):
+- Initial load displayed `13 shown` and `● YugabyteDB YSQL :15439 · 13 indexed · 3 follow-up`.
+- Selecting `DEC-RET-0002` and clicking **Mark Reconciled** updated the inspector to `Reconciled by Ops`, decremented the YSQL badge to `2 follow-up`, persisted across a full `Page.reload(ignoreCache=True)` with Meko trace `4. Operator Reconciliation`, and returned `idempotent_retry: true` on retry (`meko_reconciliation_sha256` preserved).
+- Submitting **Preset: Messy Raw Note** produced `Held for Human Review` (`DEC-RET-RAW-HOLD*`); approving and promoting `MAP-NB-4402-WH01` via **Approve & Publish Learning to Meko** displayed `Active Promoted Learning` (`In Meko Collective Memory`); after a full `Page.reload(ignoreCache=True)`, submitting **Preset: Held-Out Paraphrase** (`DEC-RET-RAW-PARA*`) resolved to `Exception Waiver Approved · 0% Fee`, citing `Used MAP-NB-4402-WH01 v1` with `✓ 4 Meko SHA-256 Artifacts Verified`.

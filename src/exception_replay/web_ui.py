@@ -38,6 +38,7 @@ from .meko_client import (
 from .models import (
     ApprovalStatus,
     DecisionOutcome,
+    IntakeAliasMapping,
     ReturnRequest,
     SupplierExceptionRevision,
     utc_now_iso,
@@ -159,8 +160,12 @@ def validate_revision_payload(body: dict[str, Any]) -> SupplierExceptionRevision
 def validate_return_payload(body: dict[str, Any]) -> ReturnRequest:
     decision_id = _validate_id(body.get("decision_id"), "decision_id")
     request_id = _validate_id(body.get("request_id") or f"RMA-{decision_id}", "request_id")
-    supplier_id = _validate_id(body.get("supplier_id"), "supplier_id")
-    sku = _validate_id(body.get("sku"), "sku")
+    raw_intake_text = str(body.get("raw_intake_text") or "").strip()[:500]
+    raw_supplier_text = str(body.get("raw_supplier_text") or "").strip()[:160]
+    raw_part_text = str(body.get("raw_part_text") or "").strip()[:160]
+    has_raw = bool(raw_intake_text or raw_supplier_text or raw_part_text)
+    supplier_id = _validate_id(body.get("supplier_id"), "supplier_id", allow_empty=has_raw)
+    sku = _validate_id(body.get("sku"), "sku", allow_empty=has_raw)
     warehouse_code = _validate_id(body.get("warehouse_code") or "WH-MIDWEST-01", "warehouse_code")
     supplier_name = str(body.get("supplier_name") or supplier_id).strip()[:120]
     lot_code = str(body.get("lot_code") or "").strip()
@@ -195,14 +200,87 @@ def validate_return_payload(body: dict[str, Any]) -> ReturnRequest:
         supplier_id=supplier_id,
         supplier_name=supplier_name,
         sku=sku,
-        part_description=str(body.get("part_description") or "Replacement part").strip()[:160],
+        part_description=str(body.get("part_description") or ("Replacement part" if sku else "")).strip()[:160],
         lot_code=lot_code,
         quantity=quantity,
         unit_cost_usd=unit_cost,
         days_since_delivery=days,
-        intake_notes=str(body.get("intake_notes") or "").strip()[:500],
+        intake_notes=str(body.get("intake_notes") or raw_intake_text).strip()[:500],
         requested_at=utc_now_iso(),
-        scenario_tag="live_operator_submission",
+        scenario_tag=str(body.get("scenario_tag") or "live_operator_submission").strip()[:80],
+        raw_intake_text=raw_intake_text,
+        raw_supplier_text=raw_supplier_text,
+        raw_part_text=raw_part_text,
+    )
+
+
+def validate_learning_payload(body: dict[str, Any]) -> IntakeAliasMapping:
+    mapping_id = _validate_id(body.get("mapping_id"), "mapping_id")
+    canonical_supplier_id = _validate_id(body.get("canonical_supplier_id"), "canonical_supplier_id")
+    canonical_sku = _validate_id(body.get("canonical_sku"), "canonical_sku")
+    supplier_evidence_ref = _validate_id(body.get("supplier_evidence_ref"), "supplier_evidence_ref")
+    source_phrase = str(body.get("source_phrase") or "").strip()
+    if not source_phrase or len(source_phrase) > 240:
+        raise ValueError("source_phrase is required (max 240 chars).")
+    reason = str(body.get("reason") or "").strip()
+    if not reason or len(reason) > 500:
+        raise ValueError("reason is required (max 500 chars).")
+    try:
+        revision = int(body.get("revision", 1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("revision must be a positive integer.") from exc
+    if revision < 1 or revision > 1000:
+        raise ValueError("revision must be between 1 and 1000.")
+    approval_status = str(body.get("approval_status", ApprovalStatus.APPROVED.value)).strip()
+    if approval_status not in ALLOWED_APPROVAL_STATUSES:
+        raise ValueError(f"approval_status must be one of {sorted(ALLOWED_APPROVAL_STATUSES)}.")
+    approved_by_raw = str(body.get("approved_by") or "").strip()
+    approved_by = _validate_id(approved_by_raw, "approved_by") if approval_status == ApprovalStatus.APPROVED.value else (_validate_id(approved_by_raw, "approved_by") if approved_by_raw else None)
+
+    raw_wh = body.get("warehouse_scope", "*")
+    wh_list = [str(x).strip() for x in (raw_wh if isinstance(raw_wh, list) else str(raw_wh).split(",")) if str(x).strip()]
+    if not wh_list:
+        raise ValueError("warehouse_scope requires '*' or at least one warehouse code.")
+    for w in wh_list:
+        if w != "*" and not ID_PATTERN.match(w):
+            raise ValueError(f"Invalid warehouse code in warehouse_scope: '{w}'.")
+
+    def _split_list(val: Any) -> list[str]:
+        if isinstance(val, list):
+            return [str(x).strip() for x in val if str(x).strip()]
+        return [x.strip() for x in str(val or "").split(",") if x.strip()]
+
+    eff_from_dt = _parse_iso_strict(str(body.get("effective_from") or utc_now_iso()), "effective_from")
+    eff_until_dt = _parse_iso_strict(str(body.get("effective_until") or "2027-03-31T23:59:59Z"), "effective_until")
+    if eff_until_dt < eff_from_dt:
+        raise ValueError("effective_until must be on or after effective_from.")
+
+    src_did_raw = str(body.get("source_decision_id") or "").strip()
+    src_did = _validate_id(src_did_raw, "source_decision_id") if src_did_raw else None
+    sup_raw = body.get("supersedes_revision")
+    supersedes_revision = int(sup_raw) if str(sup_raw or "").strip() else None
+
+    return IntakeAliasMapping(
+        mapping_id=mapping_id,
+        revision=revision,
+        source_phrase=source_phrase,
+        warehouse_scope=wh_list,
+        canonical_supplier_id=canonical_supplier_id,
+        canonical_supplier_name=str(body.get("canonical_supplier_name") or canonical_supplier_id).strip()[:120],
+        canonical_sku=canonical_sku,
+        canonical_part_description=str(body.get("canonical_part_description") or "Replacement part").strip()[:160],
+        supplier_evidence_ref=supplier_evidence_ref,
+        approval_status=approval_status,
+        reason=reason,
+        approved_by=approved_by,
+        approved_at=utc_now_iso() if approval_status == ApprovalStatus.APPROVED.value else None,
+        effective_from=eff_from_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        effective_until=eff_until_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        required_qualifiers=_split_list(body.get("required_qualifiers")),
+        forbidden_qualifiers=_split_list(body.get("forbidden_qualifiers")),
+        supplier_aliases=_split_list(body.get("supplier_aliases")),
+        source_decision_id=src_did,
+        supersedes_revision=supersedes_revision,
     )
 
 
@@ -462,8 +540,60 @@ UI_HTML = r"""<!doctype html>
         </form>
       </div>
     </div>
+    <div class="card" style="margin-top:16px">
+      <div class="card-head">
+        <h2>Governed Intake Alias Learnings (Meko Collective Memory)</h2>
+        <span class="muted">Helps interpret messy warehouse notes only; typed policy still controls waivers</span>
+      </div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Mapping / Rev</th>
+              <th>Governance State</th>
+              <th>Source Phrase &amp; Warehouse Scope</th>
+              <th>Canonical Target</th>
+              <th>Supplier Evidence &amp; Approver</th>
+              <th>Meko Artifact SHA-256</th>
+            </tr>
+          </thead>
+          <tbody id="learnings-tbody"></tbody>
+        </table>
+      </div>
+      <div class="card-body" style="border-top:1px solid var(--border)">
+        <h3 style="margin:0 0 10px;font-size:13.5px">Approve &amp; Promote Scoped Intake Learning</h3>
+        <form id="learning-form">
+          <div class="form-grid">
+            <label>Mapping ID <input name="mapping_id" value="MAP-NB-4402-WH01" required /></label>
+            <label>Revision # <input name="revision" type="number" value="1" min="1" required /></label>
+            <label>Source Phrase <input name="source_phrase" value="NorthBay 4402 nitrile lip bearing" required /></label>
+            <label>Warehouse Scope <input name="warehouse_scope" value="WH-MIDWEST-01, WH-EAST-02" required /></label>
+            <label>Canonical Supplier ID <input name="canonical_supplier_id" value="SUP-NORTHBAY" required /></label>
+            <label>Canonical Supplier Name <input name="canonical_supplier_name" value="NorthBay Precision Components" /></label>
+            <label>Canonical SKU <input name="canonical_sku" value="BRG-4402-SEAL" required /></label>
+            <label>Supplier Evidence Ref <input name="supplier_evidence_ref" value="SUP-XREF-NB-4402-REV1" required /></label>
+            <label>Required Qualifiers <input name="required_qualifiers" value="seal, sealed, nitrile, lip" /></label>
+            <label>Forbidden Qualifiers <input name="forbidden_qualifiers" value="open, unsealed, open-cage, shielded" /></label>
+            <label>Supplier Aliases <input name="supplier_aliases" value="northbay, north bay, nb" /></label>
+            <label>Approval Status
+              <select name="approval_status">
+                <option value="approved">Approved (promote to Meko Collective Memory)</option>
+                <option value="draft_pending_ops">Draft (unpromoted — holds)</option>
+                <option value="revoked">Revoked (retires older mapping)</option>
+              </select>
+            </label>
+            <label>Approved By <input name="approved_by" value="ops-director-priya" /></label>
+            <label>Effective From (ISO UTC) <input name="effective_from" value="2026-12-01T00:00:00Z" required /></label>
+            <label>Effective Until (ISO UTC) <input name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
+          </div>
+          <label style="margin-top:10px">Reason <input name="reason" value="Verified against supplier catalog cross-reference after recurring dock hold." required /></label>
+          <div style="margin-top:12px">
+            <button type="submit" class="primary">Approve &amp; Publish Learning to Meko</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </section>
-
   <!-- TAB 3: LIVE RETURN INTAKE & EVALUATE -->
   <section id="tab-new-return" class="hidden">
     <div class="card">
@@ -473,23 +603,25 @@ UI_HTML = r"""<!doctype html>
           <button type="button" data-preset="covered">Preset: Covered Lot A</button>
           <button type="button" data-preset="narrowed">Preset: Narrowed Lot B</button>
           <button type="button" data-preset="nearmatch">Preset: Near-Match SKU</button>
-          <button type="button" data-preset="supplier">Preset: Unrelated Supplier</button>
+          <button type="button" data-preset="messy_hold">Preset: Messy Raw Note</button>
+          <button type="button" data-preset="paraphrase">Preset: Held-Out Paraphrase</button>
           <button type="button" data-preset="missing">Preset: Missing Lot (Hold)</button>
         </div>
       </div>
       <div class="card-body">
-        <p class="muted" style="margin-top:0">Runs <code>returns-intake-agent</code> to store the intake snapshot in Meko, then starts an independent <code>returns-evaluator-agent</code> session that retrieves live approved Meko revisions and evaluates with deterministic policy. Ordinary synthetic parts only; zero PII or ERP writes.</p>
+        <p class="muted" style="margin-top:0">Runs <code>returns-intake-agent</code> to store the intake snapshot in Meko, then starts an independent <code>returns-evaluator-agent</code> session that retrieves live approved Meko learnings and revisions and evaluates with deterministic policy. Ordinary synthetic parts only; zero PII or ERP writes.</p>
         <form id="return-form">
           <div class="form-grid">
             <label>Decision ID <input name="decision_id" id="ret-did" value="DEC-RET-LIVE-01" required /></label>
-            <label>Supplier ID <input name="supplier_id" id="ret-sup" value="SUP-NORTHBAY" required /></label>
-            <label>Supplier Name <input name="supplier_name" id="ret-sup-name" value="NorthBay Precision Components" required /></label>
-            <label>SKU <input name="sku" id="ret-sku" value="BRG-4402-SEAL" required /></label>
+            <label>Supplier ID (blank for raw note) <input name="supplier_id" id="ret-sup" value="SUP-NORTHBAY" /></label>
+            <label>Supplier Name <input name="supplier_name" id="ret-sup-name" value="NorthBay Precision Components" /></label>
+            <label>SKU (blank for raw note) <input name="sku" id="ret-sku" value="BRG-4402-SEAL" /></label>
             <label>Part Description <input name="part_description" id="ret-desc" value="Sealed radial ball bearing 4402 (nitrile lip)" /></label>
             <label>Lot Code (leave blank to test Hold) <input name="lot_code" id="ret-lot" value="LOT-2026-Q4-B" /></label>
             <label>Quantity <input name="quantity" type="number" value="10" min="1" required /></label>
-            <label>Warehouse <input name="warehouse_code" value="WH-MIDWEST-01" /></label>
+            <label>Warehouse <input name="warehouse_code" id="ret-wh" value="WH-MIDWEST-01" /></label>
           </div>
+          <label style="margin-top:10px">Raw Unstructured Warehouse / Supplier Note <input name="raw_intake_text" id="ret-raw" value="" placeholder="Optional raw text when Supplier ID / SKU are unknown" /></label>
           <label style="margin-top:10px">Intake Notes <input name="intake_notes" id="ret-notes" value="Live operator console submission testing current active Meko revision." /></label>
           <div style="margin-top:12px">
             <button type="submit" class="primary">Run Intake Agent → Independent Evaluator Agent</button>
@@ -616,6 +748,7 @@ async function loadSnapshot() {
     renderKpis();
     renderDecisions();
     renderRevisions();
+    renderLearnings();
     if (SELECTED_DECISION) {
       inspectDecision(SELECTED_DECISION);
     } else if (data.decisions?.length) {
@@ -717,6 +850,49 @@ function renderRevisions() {
   }).join('');
 }
 
+function renderLearnings() {
+  const tbody = document.getElementById('learnings-tbody');
+  if (!tbody) return;
+  const rows = SNAPSHOT.alias_mappings || [];
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">No governed intake alias learnings published yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(m => {
+    let badge = `<span class="badge b-muted">${esc(m.approval_status)}</span>`;
+    if (m.approval_status === 'revoked') badge = `<span class="badge b-impact">Revoked</span>`;
+    else if (m.is_superseded) badge = `<span class="badge b-stale">Superseded</span>`;
+    else if (m.is_expired) badge = `<span class="badge b-muted">Expired</span>`;
+    else if (m.is_latest_approved) badge = `<span class="badge b-approve">Active Promoted Learning</span>`;
+    else if (m.approval_status === 'draft_pending_ops') badge = `<span class="badge b-hold">Draft (Unpromoted)</span>`;
+    return `
+      <tr>
+        <td class="mono"><strong>${esc(m.mapping_id)} v${esc(m.revision)}</strong></td>
+        <td>${badge}<div class="muted" style="font-size:11px;margin-top:3px">${m.promoted ? 'In Meko Collective Memory' : 'Not promoted'}</div></td>
+        <td><div>"${esc(m.source_phrase)}"</div><div class="muted mono" style="font-size:11px">Warehouses: ${esc((m.warehouse_scope||[]).join(', '))}</div></td>
+        <td class="mono">${esc(m.canonical_supplier_id)} / ${esc(m.canonical_sku)}</td>
+        <td><div class="mono">${esc(m.supplier_evidence_ref)}</div><div class="muted" style="font-size:11.5px">Approved by ${esc(m.approved_by || 'Pending')}</div></td>
+        <td class="mono muted" style="font-size:11px">sha: ${esc((m.artifact_sha256||'').slice(0,18))}…</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function submitLearning(ev) {
+  ev.preventDefault();
+  const fd = new FormData(ev.target);
+  const body = Object.fromEntries(fd.entries());
+  try {
+    const res = await fetch('/api/learnings', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to publish learning');
+    showToast(`Published learning ${body.mapping_id} v${body.revision} to Meko (promoted=${data.promoted}).`);
+    await loadSnapshot();
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
 async function inspectDecision(did) {
   SELECTED_DECISION = did;
   renderDecisions();
@@ -733,15 +909,28 @@ async function inspectDecision(did) {
 
     const orig = data.historical_decisions[0] || {};
     const rep = data.replays.length ? data.replays[data.replays.length - 1] : null;
+    const recState = (SNAPSHOT?.reconciliation_by_decision || {})[did] || null;
     const req = orig.request || {};
+    const lres = orig.learning_resolution || null;
 
     let html = `
       <div style="margin-bottom:10px">
-        <div style="font-weight:700">${esc(req.supplier_name || req.supplier_id)} · <span class="mono">${esc(req.sku)}</span></div>
-        <div class="muted">Supplier ID: <span class="mono">${esc(req.supplier_id)}</span> · Lot: <span class="mono">${esc(req.lot_code || '(MISSING)')}</span> · Qty ${esc(req.quantity)}</div>
-        <div class="muted" style="font-size:12.5px;margin-top:2px">${esc(req.intake_notes)}</div>
+        <div style="font-weight:700">${esc(req.supplier_name || req.supplier_id || 'Unresolved Supplier')} · <span class="mono">${esc(req.sku || 'UNRESOLVED_SKU')}</span></div>
+        <div class="muted">Supplier ID: <span class="mono">${esc(req.supplier_id || '(UNRESOLVED)')}</span> · Lot: <span class="mono">${esc(req.lot_code || '(MISSING)')}</span> · Qty ${esc(req.quantity)}</div>
+        <div class="muted" style="font-size:12.5px;margin-top:2px">${esc(req.raw_intake_text || req.intake_notes)}</div>
       </div>
     `;
+
+    if (lres && lres.mode && lres.mode !== 'already_canonical') {
+      html += `
+        <div class="diff-box" style="margin-bottom:12px;border-color:${lres.resolved ? 'rgba(47,209,140,.45)' : 'rgba(246,183,60,.45)'}">
+          <h4>Governed Shared Learning Interpretation (${esc(lres.mode)})</h4>
+          <div style="font-size:12.5px">${esc(lres.summary)}</div>
+          <div class="mono muted" style="font-size:11.5px;margin-top:4px">Raw intake: "${esc(lres.raw_phrase)}"</div>
+          ${lres.applied_mapping_id ? `<div class="mono" style="font-size:11.5px;margin-top:4px;color:var(--green)">Used ${esc(lres.applied_mapping_id)} v${esc(lres.applied_mapping_revision)} · Evidence: ${esc(lres.applied_supplier_evidence_ref)} · Meko score: ${esc(lres.applied_meko_score)} · Approved by: ${esc(lres.applied_approved_by)}</div>` : ''}
+        </div>
+      `;
+    }
 
     if (rep) {
       const diff = rep.lot_scope_diff;
@@ -763,6 +952,29 @@ async function inspectDecision(did) {
           </div>
         </div>
       `;
+      if (recState && recState.reconciliation_state === 'RECONCILED_BY_OPS') {
+        html += `
+          <div class="diff-box" style="margin-bottom:12px;border-color:rgba(47,209,140,.45)" id="reconcile-status-box">
+            <h4>Operator Reconciliation (YugabyteDB YSQL + Meko Evidence)</h4>
+            <span class="badge b-approve">Reconciled by Ops</span>
+            <div class="muted" style="font-size:12px;margin-top:5px">By <strong>${esc(recState.reconciled_by || 'ops')}</strong> · Note: ${esc(recState.reconciliation_note || '')}</div>
+            <div class="mono muted" style="font-size:11px;margin-top:3px">Meko reconciliation SHA: ${esc((recState.meko_reconciliation_sha256 || '').slice(0,22))}… · Batch: ${esc(recState.replay_batch_id)}</div>
+          </div>
+        `;
+      } else if (recState && recState.reconciliation_state === 'OPS_FOLLOWUP_REQUIRED') {
+        html += `
+          <div class="diff-box" style="margin-bottom:12px;border-color:rgba(246,183,60,.45)" id="reconcile-action-box">
+            <h4>Open Follow-Up Reconciliation (YugabyteDB YSQL + Meko)</h4>
+            <div class="form-grid" style="margin-top:6px">
+              <label>Operator <input id="rec-operator" value="ops-director-priya" /></label>
+              <label>Reconciliation Note <input id="rec-note" value="Verified fee delta against preserved v1 and live v2 evidence." /></label>
+            </div>
+            <div style="margin-top:8px">
+              <button type="button" class="primary" id="btn-mark-reconciled" data-reconcile-did="${esc(did)}" data-reconcile-batch="${esc(recState.replay_batch_id)}">Mark Reconciled</button>
+            </div>
+          </div>
+        `;
+      }
     } else {
       html += `
         <div class="diff-box" style="margin-bottom:12px">
@@ -881,11 +1093,12 @@ async function submitRevision(ev) {
 function fillPreset(kind) {
   const rand = Math.floor(10 + Math.random() * 89);
   const presets = {
-    covered: ['DEC-RET-LIVE-A'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-A', 'Covered lot A under active EXC-NB-402 v2'],
-    narrowed: ['DEC-RET-LIVE-B'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-B', 'Lot B excluded by EXC-NB-402 v2 narrowing'],
-    nearmatch: ['DEC-RET-LIVE-NM'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-OPEN', 'Open-cage radial ball bearing 4402', 'LOT-2026-Q4-A', 'Near-match SKU BRG-4402-OPEN vs SEAL'],
-    supplier: ['DEC-RET-LIVE-SUP'+rand, 'SUP-NORTHBAY-IND', 'NorthBay Industrial Fasteners', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-A', 'Similar unrelated supplier SUP-NORTHBAY-IND'],
-    missing: ['DEC-RET-LIVE-HOLD'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', '', 'Lot barcode torn/missing on carton'],
+    covered: ['DEC-RET-LIVE-A'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-A', '', 'Covered lot A under active EXC-NB-402'],
+    narrowed: ['DEC-RET-LIVE-B'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-B', '', 'Lot B excluded by EXC-NB-402 v2 narrowing'],
+    nearmatch: ['DEC-RET-LIVE-NM'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-OPEN', 'Open-cage radial ball bearing 4402', 'LOT-2026-Q4-A', '', 'Near-match SKU BRG-4402-OPEN vs SEAL'],
+    messy_hold: ['DEC-RET-RAW-HOLD'+rand, '', '', '', '', 'LOT-2026-Q4-A', 'NorthBay 4402 nitrile lip bearing weeping on bench test', 'Raw warehouse slip without canonical IDs'],
+    paraphrase: ['DEC-RET-RAW-PARA'+rand, '', '', '', '', 'LOT-2026-Q4-A', 'NB sealed radial ball bearing 4402 rubber-lip cure issue', 'Held-out paraphrase testing promoted Meko learning'],
+    missing: ['DEC-RET-LIVE-HOLD'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', '', '', 'Lot barcode torn/missing on carton'],
   };
   const p = presets[kind];
   if (!p) return;
@@ -895,7 +1108,8 @@ function fillPreset(kind) {
   document.getElementById('ret-sku').value = p[3];
   document.getElementById('ret-desc').value = p[4];
   document.getElementById('ret-lot').value = p[5];
-  document.getElementById('ret-notes').value = p[6];
+  document.getElementById('ret-raw').value = p[6];
+  document.getElementById('ret-notes').value = p[7];
 }
 
 async function submitReturn(ev) {
@@ -916,7 +1130,31 @@ async function submitReturn(ev) {
   }
 }
 
+async function submitReconcile(did, batchId) {
+  const op = (document.getElementById('rec-operator')?.value || 'ops-director-priya').trim();
+  const note = (document.getElementById('rec-note')?.value || 'Reconciled by ops.').trim();
+  try {
+    const res = await fetch('/api/reconcile', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({decision_id: did, replay_batch_id: batchId, operator: op, note})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Reconciliation failed');
+    showToast(`Reconciled ${did} (${data.idempotent_retry ? 'idempotent retry' : 'recorded in YSQL + Meko'}).`);
+    await loadSnapshot();
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
 // Delegated event bindings (no inline JS interpolating stored IDs)
+document.getElementById('inspector-body').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-reconcile-did]');
+  if (btn && btn.dataset.reconcileDid) {
+    submitReconcile(btn.dataset.reconcileDid, btn.dataset.reconcileBatch || '');
+  }
+});
 document.getElementById('decisions-tbody').addEventListener('click', (ev) => {
   const row = ev.target.closest('tr[data-decision-id]');
   if (row && row.dataset.decisionId) {
@@ -940,6 +1178,7 @@ document.getElementById('btn-replay').addEventListener('click', () => triggerRep
 document.getElementById('btn-report').addEventListener('click', () => triggerReport());
 document.getElementById('btn-regen-report').addEventListener('click', () => triggerReport());
 document.getElementById('rev-form').addEventListener('submit', submitRevision);
+document.getElementById('learning-form').addEventListener('submit', submitLearning);
 document.getElementById('return-form').addEventListener('submit', submitReturn);
 
 loadSnapshot();
@@ -955,6 +1194,7 @@ def create_server(
     port: int = 8787,
     datapack_name: str = DEFAULT_DATAPACK_NAME,
     data_dir: Path | None = None,
+    yugabyte_config: YugabyteConfig | None = None,
 ) -> ThreadingHTTPServer:
     dd = data_dir or default_data_dir()
 
@@ -1045,13 +1285,15 @@ def create_server(
                 if path == "/api/snapshot":
                     auditor = AuditReplayAgent(datapack_name=datapack_name, data_dir=dd)
                     snap = auditor.load_workspace_snapshot()
-                    yb_cfg = YugabyteConfig.from_env()
+                    yb_cfg = yugabyte_config or YugabyteConfig.from_env()
                     if yb_cfg:
                         try:
                             yb = YugabyteOperationalIndex(yb_cfg)
                             snap["yugabyte_index"] = yb.sync_from_meko_snapshot(snap)
+                            snap["reconciliation_by_decision"] = yb.get_all_latest_replay_states(snap["datapack_id"])
                         except YugabyteIndexError:
                             snap["yugabyte_index"] = {"enabled": False}
+                            snap["reconciliation_by_decision"] = {}
                     self._send_json(snap)
                     return
                 if path.startswith("/api/decision/"):
@@ -1125,6 +1367,33 @@ def create_server(
                     rev = validate_revision_payload(body)
                     steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=dd)
                     self._send_json(steward.record_exception_revision(rev), status=HTTPStatus.CREATED)
+                    return
+                if path == "/api/learnings":
+                    mp = validate_learning_payload(body)
+                    steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=dd)
+                    self._send_json(steward.record_alias_mapping(mp), status=HTTPStatus.CREATED)
+                    return
+                if path == "/api/reconcile":
+                    did = _validate_id(body.get("decision_id"), "decision_id")
+                    op = _validate_id(body.get("operator") or "ops-director-priya", "operator")
+                    note = str(body.get("note") or "").strip()
+                    if not note or len(note) > 300:
+                        raise ValueError("note is required (max 300 chars).")
+                    rb_raw = str(body.get("replay_batch_id") or "").strip()
+                    rb = _validate_id(rb_raw, "replay_batch_id") if rb_raw else None
+                    yb_cfg = yugabyte_config or YugabyteConfig.from_env()
+                    if not yb_cfg:
+                        self._send_json(
+                            {"error": "YugabyteDB YSQL is not configured; reconciliation requires YSQL index."},
+                            status=HTTPStatus.SERVICE_UNAVAILABLE,
+                        )
+                        return
+                    yb = YugabyteOperationalIndex(yb_cfg)
+                    auditor = AuditReplayAgent(datapack_name=datapack_name, data_dir=dd)
+                    res = auditor.reconcile_decision_with_evidence(
+                        yb, decision_id=did, note=note, operator=op, replay_batch_id=rb
+                    )
+                    self._send_json(res, status=HTTPStatus.OK)
                     return
                 if path == "/api/returns":
                     req = validate_return_payload(body)

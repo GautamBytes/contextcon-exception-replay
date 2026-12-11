@@ -101,6 +101,66 @@ class SupplierExceptionRevision:
 
 
 @dataclass(frozen=True)
+class IntakeAliasMapping:
+    """Human-approved, scoped intake disambiguation learning stored in Meko Collective Memory.
+
+    Only helps interpret unstructured warehouse/supplier intake notes into canonical
+    (supplier_id, sku); never authorizes a return waiver on its own.
+    """
+
+    mapping_id: str
+    revision: int
+    source_phrase: str
+    warehouse_scope: list[str]
+    canonical_supplier_id: str
+    canonical_supplier_name: str
+    canonical_sku: str
+    canonical_part_description: str
+    supplier_evidence_ref: str
+    approval_status: str  # ApprovalStatus value
+    reason: str
+    approved_by: str | None
+    approved_at: str | None
+    effective_from: str
+    effective_until: str
+    required_qualifiers: list[str] = field(default_factory=list)
+    forbidden_qualifiers: list[str] = field(default_factory=list)
+    supplier_aliases: list[str] = field(default_factory=list)
+    source_decision_id: str | None = None
+    supersedes_revision: int | None = None
+    record_type: str = "intake_alias_mapping"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "IntakeAliasMapping":
+        return cls(
+            mapping_id=str(data["mapping_id"]),
+            revision=int(data["revision"]),
+            source_phrase=str(data["source_phrase"]),
+            warehouse_scope=[str(x) for x in data.get("warehouse_scope", ["*"])],
+            canonical_supplier_id=str(data["canonical_supplier_id"]),
+            canonical_supplier_name=str(data.get("canonical_supplier_name", "")),
+            canonical_sku=str(data["canonical_sku"]),
+            canonical_part_description=str(data.get("canonical_part_description", "")),
+            supplier_evidence_ref=str(data.get("supplier_evidence_ref", "")),
+            approval_status=str(data["approval_status"]),
+            reason=str(data.get("reason", "")),
+            approved_by=data.get("approved_by"),
+            approved_at=data.get("approved_at"),
+            effective_from=str(data.get("effective_from", "")),
+            effective_until=str(data.get("effective_until", "")),
+            required_qualifiers=[str(x) for x in data.get("required_qualifiers", [])],
+            forbidden_qualifiers=[str(x) for x in data.get("forbidden_qualifiers", [])],
+            supplier_aliases=[str(x) for x in data.get("supplier_aliases", [])],
+            source_decision_id=data.get("source_decision_id"),
+            supersedes_revision=data.get("supersedes_revision"),
+            record_type=str(data.get("record_type", "intake_alias_mapping")),
+        )
+
+
+@dataclass(frozen=True)
 class ReturnRequest:
     decision_id: str
     request_id: str
@@ -116,6 +176,9 @@ class ReturnRequest:
     intake_notes: str
     requested_at: str
     scenario_tag: str = ""
+    raw_intake_text: str = ""
+    raw_supplier_text: str = ""
+    raw_part_text: str = ""
     record_type: str = "return_intake"
 
     def to_dict(self) -> dict[str, Any]:
@@ -138,8 +201,59 @@ class ReturnRequest:
             intake_notes=str(data.get("intake_notes", "")),
             requested_at=str(data.get("requested_at", utc_now_iso())),
             scenario_tag=str(data.get("scenario_tag", "")),
+            raw_intake_text=str(data.get("raw_intake_text", "")),
+            raw_supplier_text=str(data.get("raw_supplier_text", "")),
+            raw_part_text=str(data.get("raw_part_text", "")),
             record_type=str(data.get("record_type", "return_intake")),
         )
+
+
+@dataclass
+class MappingCandidateEvaluation:
+    mapping_id: str
+    revision: int
+    source_phrase: str
+    warehouse_scope: list[str]
+    canonical_supplier_id: str
+    canonical_sku: str
+    approval_status: str
+    promoted: bool
+    supplier_evidence_ref: str
+    artifact_sha256: str
+    memory_id: str | None
+    meko_search_score: float | None
+    matched: bool
+    rejection_code: str | None
+    rejection_detail: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class LearningResolutionResult:
+    mode: str  # already_canonical | meko_learning_applied | exact_lookup_applied | learning_disabled | unresolved_hold
+    resolved: bool
+    reason_code: str
+    summary: str
+    raw_phrase: str
+    resolved_supplier_id: str | None = None
+    resolved_supplier_name: str | None = None
+    resolved_sku: str | None = None
+    resolved_part_description: str | None = None
+    applied_mapping_id: str | None = None
+    applied_mapping_revision: int | None = None
+    applied_artifact_sha256: str | None = None
+    applied_memory_id: str | None = None
+    applied_approved_by: str | None = None
+    applied_supplier_evidence_ref: str | None = None
+    applied_meko_score: float | None = None
+    candidates: list[MappingCandidateEvaluation] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["candidates"] = [c.to_dict() for c in self.candidates]
+        return d
 
 
 @dataclass

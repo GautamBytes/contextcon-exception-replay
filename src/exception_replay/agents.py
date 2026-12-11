@@ -23,6 +23,7 @@ from .meko_client import (
 from .models import (
     ApprovalStatus,
     DecisionOutcome,
+    IntakeAliasMapping,
     ReplayDeltaStatus,
     ReturnRequest,
     RunState,
@@ -31,11 +32,14 @@ from .models import (
     utc_now_iso,
 )
 from .policy import (
+    LoadedAliasMapping,
     LoadedRevision,
     _parse_iso,
+    effective_governing_mappings,
     effective_governing_revisions,
     evaluate_return_policy,
     latest_approved_revisions_by_exception,
+    resolve_intake_learning,
 )
 
 AGENT_POLICY_STEWARD = "supplier-policy-steward"
@@ -159,6 +163,102 @@ def _load_all_revisions_from_meko(
             )
         )
     loaded.sort(key=lambda x: (x.revision.exception_id, x.revision.revision))
+    return loaded
+
+
+def _load_all_alias_mappings_from_meko(
+    client: MekoMCPClient,
+    *,
+    datapack_id: str,
+    conversation_id: str,
+    agent_id: str,
+    score_by_memory_id: dict[str, float] | None = None,
+) -> list[LoadedAliasMapping]:
+    """Load and SHA-256-verify every governed intake alias mapping directly from Meko."""
+    convs = client.list_all_conversations(
+        datapack_id=datapack_id,
+        conversation_id=conversation_id,
+        agent_id=agent_id,
+    )
+    promoted_ids_page1: set[str] | None = None
+    promoted_list_complete = False
+    promoted_shape_valid = False
+    try:
+        prom_res = client.call_tool(
+            "memory_get_all",
+            {
+                "datapack_id": datapack_id,
+                "conversation_id": conversation_id,
+                "agent_id": agent_id,
+                "promoted": True,
+            },
+        )
+        if isinstance(prom_res, dict) and isinstance(prom_res.get("promoted_memories"), list):
+            promoted_shape_valid = True
+            prom_rows = prom_res["promoted_memories"]
+            promoted_ids_page1 = {
+                str(m.get("id")) for m in prom_rows if isinstance(m, dict) and m.get("id")
+            }
+            promoted_list_complete = int(prom_res.get("total_pages", 1) or 1) <= 1
+    except MekoConnectionError:
+        promoted_shape_valid = False
+
+    seen_keys: set[tuple[str, int, str]] = set()
+    loaded: list[LoadedAliasMapping] = []
+    for conv in convs:
+        meta = conv.get("metadata") or {}
+        if meta.get("record_type") != "intake_alias_mapping":
+            continue
+        art_sha = meta.get("artifact_sha256")
+        if not art_sha:
+            continue
+        payload, _ = client.artifact_get_json(
+            datapack_id=datapack_id,
+            conversation_id=conversation_id,
+            agent_id=agent_id,
+            content_hash=art_sha,
+        )
+        mapping = IntakeAliasMapping.from_dict(payload)
+        dedup_key = (mapping.mapping_id, mapping.revision, art_sha)
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        mem_id = meta.get("memory_id")
+        is_promoted = False
+        if promoted_shape_valid and bool(meta.get("promoted", False)) and mem_id:
+            if promoted_ids_page1 is not None and str(mem_id) in promoted_ids_page1:
+                is_promoted = True
+            elif not promoted_list_complete:
+                receipt_ok = bool(meta.get("promote_verified_at")) and str(mem_id) in set(
+                    meta.get("promote_receipt_ids") or []
+                )
+                if receipt_ok:
+                    kb_check = client.context_search(
+                        datapack_id=datapack_id,
+                        conversation_id=conversation_id,
+                        agent_id=agent_id,
+                        query=f"{mapping.mapping_id} rev={mapping.revision} {art_sha[:16]}",
+                        limit=5,
+                    )
+                    kb_rows = (kb_check.get("results") or {}).get("knowledge_base") or []
+                    is_promoted = any(
+                        str((row.get("metadata_filters") or {}).get("memory_id") or "") == str(mem_id)
+                        for row in kb_rows
+                    )
+        score = None
+        if score_by_memory_id and mem_id and mem_id in score_by_memory_id:
+            score = score_by_memory_id[mem_id]
+        loaded.append(
+            LoadedAliasMapping(
+                mapping=mapping,
+                artifact_sha256=art_sha,
+                memory_id=mem_id,
+                conversation_id=str(conv.get("id")),
+                promoted=is_promoted,
+                meko_search_score=score,
+            )
+        )
+    loaded.sort(key=lambda x: (x.mapping.mapping_id, x.mapping.revision))
     return loaded
 
 
@@ -382,6 +482,185 @@ class SupplierPolicyStewardAgent:
             "revision": payload,
         }
 
+    def record_alias_mapping(self, mapping: IntakeAliasMapping) -> dict[str, Any]:
+        """Store an immutable operator-reviewed intake learning and promote ONLY if explicitly approved."""
+        client = _make_client(
+            f"exception-replay-steward-map-{mapping.mapping_id}-v{mapping.revision}",
+            mcp_url=self.mcp_url,
+            data_dir=self.data_dir,
+            token=self.token,
+        )
+        dp_id = client.ensure_datapack(self.datapack_name, bootstrap_agent_id=self.agent_id)
+        payload = mapping.to_dict()
+        expected_sha = sha256_json(payload)
+        session_id = f"alias-map-{mapping.mapping_id}-v{mapping.revision}-{expected_sha[:12]}"
+
+        conv_id = client.create_conversation(
+            datapack_id=dp_id,
+            agent_id=self.agent_id,
+            session_id=session_id,
+            title=f"Intake Learning {mapping.mapping_id} v{mapping.revision} ({mapping.approval_status})",
+            metadata={
+                "record_type": "intake_alias_mapping_pending",
+                "mapping_id": mapping.mapping_id,
+                "revision": mapping.revision,
+                "canonical_supplier_id": mapping.canonical_supplier_id,
+                "canonical_sku": mapping.canonical_sku,
+                "approval_status": mapping.approval_status,
+                "artifact_sha256": expected_sha,
+                "promoted": False,
+            },
+        )
+
+        art = client.artifact_put_json(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            filename=f"{mapping.mapping_id}-v{mapping.revision}.json",
+            payload=payload,
+        )
+
+        aliases_str = ", ".join(mapping.supplier_aliases) if mapping.supplier_aliases else ""
+        req_q_str = ", ".join(mapping.required_qualifiers) if mapping.required_qualifiers else ""
+        mem_text = (
+            f"INTAKE_LEARNING_MAPPING {mapping.mapping_id} rev={mapping.revision} status={mapping.approval_status} "
+            f"| phrase={mapping.source_phrase} "
+            f"| warehouse={','.join(mapping.warehouse_scope)} "
+            f"| canonical_supplier={mapping.canonical_supplier_id} ({mapping.canonical_supplier_name}) "
+            f"| aliases={aliases_str} "
+            f"| canonical_sku={mapping.canonical_sku} ({mapping.canonical_part_description}) "
+            f"| qualifiers={req_q_str} "
+            f"| evidence={mapping.supplier_evidence_ref} "
+            f"| approved_by={mapping.approved_by or 'UNAPPROVED'} "
+            f"| artifact_sha256={art['content_hash']}"
+        )
+        mem_id, _ = client.memory_add(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            text=mem_text,
+            metadata={
+                "record_type": "intake_alias_mapping",
+                "mapping_id": mapping.mapping_id,
+                "revision": mapping.revision,
+                "supersedes_revision": mapping.supersedes_revision,
+                "warehouse_scope": mapping.warehouse_scope,
+                "canonical_supplier_id": mapping.canonical_supplier_id,
+                "canonical_sku": mapping.canonical_sku,
+                "supplier_evidence_ref": mapping.supplier_evidence_ref,
+                "approval_status": mapping.approval_status,
+                "approved_by": mapping.approved_by,
+                "artifact_sha256": art["content_hash"],
+            },
+        )
+
+        promoted = False
+        promote_result: dict[str, Any] | None = None
+        if mapping.approval_status == ApprovalStatus.APPROVED.value:
+            if (
+                not (mapping.approved_by and mapping.approved_by.strip())
+                or not mapping.approved_at
+                or not (mapping.supplier_evidence_ref and mapping.supplier_evidence_ref.strip())
+            ):
+                raise ValueError(
+                    f"Cannot publish approved mapping {mapping.mapping_id} v{mapping.revision} "
+                    "without approved_by, approved_at, and supplier_evidence_ref."
+                )
+            promote_result = client.memory_promote(
+                datapack_id=dp_id,
+                conversation_id=conv_id,
+                agent_id=self.agent_id,
+                memory_ids=[mem_id],
+            )
+            inserted = set(promote_result.get("inserted_ids") or [])
+            updated = set(promote_result.get("updated_ids") or [])
+            not_found = set(promote_result.get("not_found_ids") or [])
+            if mem_id not in (inserted | updated) or mem_id in not_found:
+                raise MekoIntegrityError(
+                    f"memory_promote verification failed for {mapping.mapping_id} v{mapping.revision}: {promote_result}"
+                )
+            promoted = True
+
+        promote_receipt_ids = (
+            sorted(set(promote_result.get("inserted_ids") or []) | set(promote_result.get("updated_ids") or []))
+            if promote_result
+            else []
+        )
+        client.update_conversation_metadata(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            metadata={
+                "record_type": "intake_alias_mapping",
+                "mapping_id": mapping.mapping_id,
+                "revision": mapping.revision,
+                "supersedes_revision": mapping.supersedes_revision,
+                "source_phrase": mapping.source_phrase,
+                "warehouse_scope": mapping.warehouse_scope,
+                "canonical_supplier_id": mapping.canonical_supplier_id,
+                "canonical_sku": mapping.canonical_sku,
+                "supplier_evidence_ref": mapping.supplier_evidence_ref,
+                "approval_status": mapping.approval_status,
+                "approved_by": mapping.approved_by,
+                "source_decision_id": mapping.source_decision_id,
+                "artifact_sha256": art["content_hash"],
+                "artifact_id": art.get("artifact_id"),
+                "memory_id": mem_id,
+                "promoted": promoted,
+                "promote_verified_at": utc_now_iso() if promoted else None,
+                "promote_receipt_ids": promote_receipt_ids,
+            },
+        )
+
+        msg = client.add_message(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            input_text=(
+                f"Record intake learning {mapping.mapping_id} v{mapping.revision}: "
+                f"'{mapping.source_phrase}' -> {mapping.canonical_supplier_id}/{mapping.canonical_sku} "
+                f"(warehouse={mapping.warehouse_scope}, evidence={mapping.supplier_evidence_ref}, status={mapping.approval_status})."
+            ),
+            output_text=(
+                f"Stored immutable learning artifact sha256={art['content_hash']}, memory_id={mem_id}, promoted={promoted}."
+            ),
+            reasoning=(
+                f"Supplier evidence {mapping.supplier_evidence_ref}: {mapping.reason}. "
+                + (
+                    f"Operator {mapping.approved_by} approved at {mapping.approved_at}; promoted to Meko Collective Memory."
+                    if promoted
+                    else "Not approved by operator; kept unpromoted so intake learning remains inactive."
+                )
+            ),
+            plan=[
+                f"artifact_put {mapping.mapping_id}-v{mapping.revision}.json",
+                "memory_add intake alias learning",
+                "memory_promote" if promoted else "skip memory_promote (unapproved/revoked)",
+            ],
+            metadata={
+                "record_type": "intake_alias_mapping",
+                "mapping_id": mapping.mapping_id,
+                "revision": mapping.revision,
+                "artifact_sha256": art["content_hash"],
+                "memory_id": mem_id,
+                "promoted": promoted,
+            },
+            seed=f"steward-map-{mapping.mapping_id}-v{mapping.revision}-{expected_sha[:12]}",
+        )
+
+        return {
+            "agent_id": self.agent_id,
+            "datapack_id": dp_id,
+            "conversation_id": conv_id,
+            "message_id": msg.get("message_id"),
+            "artifact_id": art.get("artifact_id"),
+            "artifact_sha256": art["content_hash"],
+            "memory_id": mem_id,
+            "promoted": promoted,
+            "promote_result": promote_result,
+            "mapping": payload,
+        }
+
 
 class ReturnsIntakeAgent:
     """Agent 2 (Intake): Captures synthetic replacement-part return requests into Meko."""
@@ -540,8 +819,9 @@ class ReturnsEvaluatorAgent:
         *,
         evaluated_at: str | None = None,
         run_label: str = "initial",
+        learning_mode: str = "meko_semantic",
     ) -> dict[str, Any]:
-        """Independently start an MCP session, load intake & live exceptions from Meko, and decide."""
+        """Independently start an MCP session, load intake & live Meko context, and decide."""
         eval_ts = evaluated_at or utc_now_iso()
         run_id = f"eval-{decision_id}-{run_label}-{uuid.uuid4().hex[:8]}"
         try:
@@ -592,12 +872,74 @@ class ReturnsEvaluatorAgent:
                 agent_id=self.agent_id,
                 content_hash=intake_sha,
             )
-            request = ReturnRequest.from_dict(intake_payload)
+            raw_request = ReturnRequest.from_dict(intake_payload)
 
-            # 2. Live Meko retrieval: memory_search + context_search (semantic + reranker)
+            # 2. If intake has unresolved raw supplier/part wording, retrieve governed Meko learnings first
+            learning_query = ""
+            learning_score_by_mid: dict[str, float] = {}
+            if not (raw_request.supplier_id.strip() and raw_request.sku.strip()):
+                raw_parts = " ".join(
+                    p
+                    for p in [
+                        raw_request.raw_supplier_text,
+                        raw_request.raw_part_text,
+                        raw_request.raw_intake_text,
+                        raw_request.supplier_name,
+                        raw_request.part_description,
+                        raw_request.intake_notes,
+                    ]
+                    if p and p.strip()
+                )
+                learning_query = f"INTAKE_LEARNING_MAPPING {raw_request.warehouse_code} {raw_parts}".strip()
+                if learning_mode == "meko_semantic":
+                    l_mem = client.memory_search(
+                        datapack_id=dp_id,
+                        conversation_id=conv_id,
+                        agent_id=self.agent_id,
+                        query=learning_query,
+                        limit=15,
+                    )
+                    l_ctx = client.context_search(
+                        datapack_id=dp_id,
+                        conversation_id=conv_id,
+                        agent_id=self.agent_id,
+                        query=learning_query,
+                        limit=12,
+                    )
+                    for hit in l_mem:
+                        if hit.get("id") and isinstance(hit.get("score"), (int, float)):
+                            learning_score_by_mid[str(hit["id"])] = round(float(hit["score"]), 4)
+                    for k in (l_ctx.get("results") or {}).get("knowledge_base") or []:
+                        k_mid = (k.get("metadata_filters") or {}).get("memory_id")
+                        k_score = k.get("rerank_score")
+                        if k_mid and isinstance(k_score, (int, float)):
+                            learning_score_by_mid[str(k_mid)] = round(float(k_score), 4)
+
+                loaded_mappings = _load_all_alias_mappings_from_meko(
+                    client,
+                    datapack_id=dp_id,
+                    conversation_id=conv_id,
+                    agent_id=self.agent_id,
+                    score_by_memory_id=learning_score_by_mid,
+                )
+                request, learning_res = resolve_intake_learning(
+                    raw_request,
+                    loaded_mappings,
+                    evaluated_at=eval_ts,
+                    mode=learning_mode,
+                )
+            else:
+                request, learning_res = resolve_intake_learning(
+                    raw_request,
+                    [],
+                    evaluated_at=eval_ts,
+                    mode=learning_mode,
+                )
+
+            # 3. Live Meko retrieval for supplier exception revisions & base policy
             query = (
                 f"SUPPLIER_EXCEPTION {request.supplier_id} {request.supplier_name} "
-                f"{request.sku} {request.lot_code} return restocking fee"
+                f"{request.sku} {request.lot_code} {request.raw_intake_text} return restocking fee"
             ).strip()
             mem_hits = client.memory_search(
                 datapack_id=dp_id,
@@ -655,7 +997,7 @@ class ReturnsEvaluatorAgent:
                 )
             kb_citations = kb_citations[:6]
 
-            # 3. Load and SHA-256-verify ALL supplier exception revision artifacts from Meko
+            # 4. Load and SHA-256-verify ALL supplier exception revision artifacts from Meko
             loaded_revisions = _load_all_revisions_from_meko(
                 client,
                 datapack_id=dp_id,
@@ -664,12 +1006,28 @@ class ReturnsEvaluatorAgent:
                 score_by_memory_id=score_by_mem_id,
             )
 
-            # 4. Deterministic typed policy evaluation
-            policy_res = evaluate_return_policy(
-                request,
-                loaded_revisions,
-                evaluated_at=eval_ts,
-            )
+            # 5. Deterministic typed policy evaluation (if unresolved raw intake held on learning, fail closed!)
+            if not learning_res.resolved:
+                policy_res = evaluate_return_policy(
+                    raw_request,
+                    loaded_revisions,
+                    evaluated_at=eval_ts,
+                )
+                # Preserve exact learning-resolution hold reason & summary
+                policy_res.outcome = DecisionOutcome.HOLD_FOR_REVIEW.value
+                policy_res.reason_code = learning_res.reason_code
+                policy_res.summary = learning_res.summary
+                policy_res.applied_exception_id = None
+                policy_res.applied_revision = None
+                policy_res.applied_artifact_sha256 = None
+                policy_res.applied_memory_id = None
+                policy_res.applied_approved_by = None
+            else:
+                policy_res = evaluate_return_policy(
+                    request,
+                    loaded_revisions,
+                    evaluated_at=eval_ts,
+                )
 
             decision_record: dict[str, Any] = {
                 "record_type": "decision_record",
@@ -688,12 +1046,18 @@ class ReturnsEvaluatorAgent:
                     "intake_artifact_sha256": intake_sha,
                     "intake_memory_id": intake_meta.get("memory_id"),
                 },
+                "raw_request": raw_request.to_dict(),
                 "request": request.to_dict(),
+                "learning_resolution": learning_res.to_dict(),
                 "outcome": policy_res.outcome,
                 "restocking_fee_pct": policy_res.restocking_fee_pct,
                 "return_window_days": policy_res.return_window_days,
                 "reason_code": policy_res.reason_code,
-                "summary": policy_res.summary,
+                "summary": (
+                    f"{learning_res.summary} {policy_res.summary}"
+                    if learning_res.applied_mapping_id
+                    else policy_res.summary
+                ),
                 "applied_exception": {
                     "exception_id": policy_res.applied_exception_id,
                     "revision": policy_res.applied_revision,
@@ -706,6 +1070,7 @@ class ReturnsEvaluatorAgent:
                 "candidates_evaluated": [c.to_dict() for c in policy_res.candidates],
                 "meko_retrieval": {
                     "query": query,
+                    "learning_query": learning_query or None,
                     "memory_search_hit_count": len(retrieval_log),
                     "memory_search_hits": retrieval_log[:8],
                     "knowledge_base_citations": kb_citations,
@@ -886,9 +1251,16 @@ class AuditReplayAgent:
             conversation_id=conv_id,
             agent_id=self.agent_id,
         )
+        alias_mappings = _load_all_alias_mappings_from_meko(
+            client,
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+        )
         now_iso = utc_now_iso()
         governing = effective_governing_revisions(revisions, evaluated_at=now_iso)
         latest_approved = latest_approved_revisions_by_exception(revisions, evaluated_at=now_iso)
+        governing_maps = effective_governing_mappings(alias_mappings, evaluated_at=now_iso)
 
         intakes: dict[str, dict[str, Any]] = {}
         decisions: list[dict[str, Any]] = []
@@ -1021,6 +1393,35 @@ class AuditReplayAgent:
                 }
             )
 
+        map_dicts = []
+        for lm in alias_mappings:
+            mgov = governing_maps.get(lm.mapping.mapping_id)
+            meff_until = _parse_iso(lm.mapping.effective_until)
+            m_expired = meff_until is not None and now_dt > meff_until
+            m_superseded = (
+                lm.mapping.approval_status == ApprovalStatus.APPROVED.value
+                and mgov is not None
+                and lm.mapping.revision < mgov.mapping.revision
+            )
+            m_latest = (
+                mgov is not None
+                and mgov.mapping.approval_status == ApprovalStatus.APPROVED.value
+                and mgov.mapping.revision == lm.mapping.revision
+                and not m_expired
+            )
+            map_dicts.append(
+                {
+                    **lm.mapping.to_dict(),
+                    "artifact_sha256": lm.artifact_sha256,
+                    "memory_id": lm.memory_id,
+                    "conversation_id": lm.conversation_id,
+                    "promoted": lm.promoted,
+                    "is_latest_approved": m_latest,
+                    "is_expired": m_expired,
+                    "is_superseded": m_superseded,
+                }
+            )
+
         impacted_count = sum(
             1
             for r in latest_replay_by_decision.values()
@@ -1035,12 +1436,14 @@ class AuditReplayAgent:
             "meko_status": meko_st,
             "knowledge_base_docs": kb_docs,
             "revisions": rev_dicts,
+            "alias_mappings": map_dicts,
             "decisions": decisions,
             "replays": replays,
             "latest_replay_by_decision": latest_replay_by_decision,
             "audit_reports": audit_reports,
             "stats": {
                 "total_revisions": len(rev_dicts),
+                "total_alias_mappings": len(map_dicts),
                 "total_intakes": len(intakes),
                 "total_decisions": len(decisions),
                 "total_replays": len(replays),
@@ -1067,15 +1470,24 @@ class AuditReplayAgent:
             conversation_id=conv_id,
             agent_id=self.agent_id,
         )
+        alias_mappings = _load_all_alias_mappings_from_meko(
+            client,
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+        )
         rev_by_key = {(r.revision.exception_id, r.revision.revision): r for r in revisions}
+        map_by_key = {(m.mapping.mapping_id, m.mapping.revision): m for m in alias_mappings}
         now_iso = utc_now_iso()
         governing = effective_governing_revisions(revisions, evaluated_at=now_iso)
         latest_approved = latest_approved_revisions_by_exception(revisions, evaluated_at=now_iso)
+        referenced_map_keys: set[tuple[str, int]] = set()
 
         # Find all conversations belonging to this decision_id
         intake_convs = []
         decision_convs = []
         replay_convs = []
+        reconcile_convs = []
         for c in convs:
             meta = c.get("metadata") or {}
             if meta.get("decision_id") != decision_id:
@@ -1087,6 +1499,8 @@ class AuditReplayAgent:
                 decision_convs.append(c)
             elif rt == "replay_comparison":
                 replay_convs.append(c)
+            elif rt == "ops_reconciliation":
+                reconcile_convs.append(c)
 
         if not decision_convs and not intake_convs:
             raise KeyError(f"Decision {decision_id} not found in Meko datapack {self.datapack_name}")
@@ -1178,6 +1592,11 @@ class AuditReplayAgent:
                     lat = latest_approved.get(applied["exception_id"])
                     if lat:
                         referenced_rev_keys.add((lat.revision.exception_id, lat.revision.revision))
+                lres = payload.get("learning_resolution") or {}
+                if lres.get("applied_mapping_id") and lres.get("applied_mapping_revision"):
+                    referenced_map_keys.add(
+                        (str(lres["applied_mapping_id"]), int(lres["applied_mapping_revision"]))
+                    )
 
         for rc in sorted(replay_convs, key=lambda x: x.get("created_at", "")):
             traces.append(_pull_trace(rc, "3. Audit Replay Comparison"))
@@ -1226,6 +1645,53 @@ class AuditReplayAgent:
                 }
             )
 
+        for mkey in sorted(referenced_map_keys):
+            lm = map_by_key.get(mkey)
+            if not lm:
+                continue
+            mconv = next((c for c in convs if str(c.get("id")) == lm.conversation_id), None)
+            if mconv:
+                traces.append(
+                    _pull_trace(
+                        mconv,
+                        f"0b. Governed Intake Learning ({lm.mapping.mapping_id} v{lm.mapping.revision})",
+                    )
+                )
+            verified_artifacts.append(
+                {
+                    "role": f"intake_learning_{lm.mapping.mapping_id}_v{lm.mapping.revision}",
+                    "filename": f"{lm.mapping.mapping_id}-v{lm.mapping.revision}.json",
+                    "content_hash": lm.artifact_sha256,
+                    "sha256_verified": True,
+                    "memory_id": lm.memory_id,
+                    "promoted": lm.promoted,
+                    "payload": lm.mapping.to_dict(),
+                }
+            )
+
+        reconcile_records: list[dict[str, Any]] = []
+        for rec_c in sorted(reconcile_convs, key=lambda x: x.get("created_at", "")):
+            traces.append(_pull_trace(rec_c, "4. Operator Reconciliation"))
+            sha = (rec_c.get("metadata") or {}).get("artifact_sha256")
+            if sha:
+                payload, art_meta = client.artifact_get_json(
+                    datapack_id=dp_id,
+                    conversation_id=conv_id,
+                    agent_id=self.agent_id,
+                    content_hash=sha,
+                )
+                reconcile_records.append({**payload, "reconciliation_artifact_sha256": sha})
+                verified_artifacts.append(
+                    {
+                        "role": "ops_reconciliation",
+                        "filename": art_meta.get("filename"),
+                        "artifact_id": art_meta.get("artifact_id"),
+                        "content_hash": sha,
+                        "sha256_verified": True,
+                        "payload": payload,
+                    }
+                )
+
         traces.sort(key=lambda t: t["stage"])
         return {
             "decision_id": decision_id,
@@ -1234,6 +1700,7 @@ class AuditReplayAgent:
             "auditor_agent_id": self.agent_id,
             "historical_decisions": decision_records,
             "replays": replay_records,
+            "reconciliations": reconcile_records,
             "verified_artifacts": verified_artifacts,
             "multi_agent_traces": traces,
             "all_sha256_verified": all(a.get("sha256_verified") for a in verified_artifacts),
@@ -1254,8 +1721,14 @@ class AuditReplayAgent:
         batch_id = f"replay-{uuid.uuid4().hex[:8]}"
         client, dp_id, session_cid, convs = self._connect_and_list(batch_id)
 
-        # Load current live revisions from Meko (SHA-256 verified)
+        # Load current live revisions & governed intake learnings from Meko (SHA-256 verified)
         live_revisions = _load_all_revisions_from_meko(
+            client,
+            datapack_id=dp_id,
+            conversation_id=session_cid,
+            agent_id=self.agent_id,
+        )
+        live_mappings = _load_all_alias_mappings_from_meko(
             client,
             datapack_id=dp_id,
             conversation_id=session_cid,
@@ -1299,9 +1772,52 @@ class AuditReplayAgent:
                     agent_id=self.agent_id,
                     content_hash=intake_sha,
                 )
-                request = ReturnRequest.from_dict(intake_payload)
+                raw_request = ReturnRequest.from_dict(intake_payload)
             else:
-                request = ReturnRequest.from_dict(orig["request"])
+                raw_request = ReturnRequest.from_dict(orig.get("raw_request") or orig["request"])
+
+            if not (raw_request.supplier_id.strip() and raw_request.sku.strip()):
+                l_query = (
+                    f"INTAKE_LEARNING_MAPPING {raw_request.warehouse_code} "
+                    f"{raw_request.raw_supplier_text} {raw_request.raw_part_text} {raw_request.raw_intake_text}"
+                ).strip()
+                l_ctx = client.context_search(
+                    datapack_id=dp_id,
+                    conversation_id=session_cid,
+                    agent_id=self.agent_id,
+                    query=l_query,
+                    limit=12,
+                )
+                l_scores: dict[str, float] = {}
+                for k in (l_ctx.get("results") or {}).get("knowledge_base") or []:
+                    k_mid = (k.get("metadata_filters") or {}).get("memory_id")
+                    k_sc = k.get("rerank_score")
+                    if k_mid and isinstance(k_sc, (int, float)):
+                        l_scores[str(k_mid)] = round(float(k_sc), 4)
+                scored_maps = [
+                    LoadedAliasMapping(
+                        mapping=lm.mapping,
+                        artifact_sha256=lm.artifact_sha256,
+                        memory_id=lm.memory_id,
+                        conversation_id=lm.conversation_id,
+                        promoted=lm.promoted,
+                        meko_search_score=l_scores.get(lm.memory_id or ""),
+                    )
+                    for lm in live_mappings
+                ]
+                request, replay_learning = resolve_intake_learning(
+                    raw_request,
+                    scored_maps,
+                    evaluated_at=replay_ts,
+                    mode="meko_semantic",
+                )
+            else:
+                request, replay_learning = resolve_intake_learning(
+                    raw_request,
+                    [],
+                    evaluated_at=replay_ts,
+                    mode="meko_semantic",
+                )
 
             # Run live Meko search during replay for complete retrieval trace (memory + promoted KB)
             query = (
@@ -1346,11 +1862,26 @@ class AuditReplayAgent:
 
             # Compare the immutable original request against policy effective at replay_ts
             # (preserving original intake inputs and original historical v1 decision artifact).
-            replay_eval = evaluate_return_policy(
-                request,
-                scored_revs,
-                evaluated_at=replay_ts,
-            )
+            if not replay_learning.resolved:
+                replay_eval = evaluate_return_policy(
+                    raw_request,
+                    scored_revs,
+                    evaluated_at=replay_ts,
+                )
+                replay_eval.outcome = DecisionOutcome.HOLD_FOR_REVIEW.value
+                replay_eval.reason_code = replay_learning.reason_code
+                replay_eval.summary = replay_learning.summary
+                replay_eval.applied_exception_id = None
+                replay_eval.applied_revision = None
+                replay_eval.applied_artifact_sha256 = None
+                replay_eval.applied_memory_id = None
+                replay_eval.applied_approved_by = None
+            else:
+                replay_eval = evaluate_return_policy(
+                    request,
+                    scored_revs,
+                    evaluated_at=replay_ts,
+                )
 
             before_outcome = str(orig.get("outcome"))
             after_outcome = replay_eval.outcome
@@ -1552,6 +2083,579 @@ class AuditReplayAgent:
             "impacted_decision_ids": [r["decision_id"] for r in impacted],
             "stale_evidence_count": sum(1 for r in results if r["stale_evidence_detected"]),
             "results": results,
+        }
+
+    def replay_with_ysql_checkpoint(
+        self,
+        yb_index: Any,
+        *,
+        job_id: str | None = None,
+        resume_job_id: str | None = None,
+        target_exception_id: str | None = None,
+        target_supplier_id: str | None = None,
+        target_sku: str | None = None,
+        reason: str = "YugabyteDB-driven selective replay with durable checkpoint",
+        replayed_at: str | None = None,
+        on_after_meko_before_sql_ack: Any = None,
+    ) -> dict[str, Any]:
+        """Selective or full replay driven by parameterized YSQL with frozen snapshot & idempotent crash/resume.
+
+        Handles the vulnerable boundary after writing a Meko replay artifact/conversation and before
+        acknowledging it in YSQL: on resume, checks Meko first for `(job_id, decision_id)` and
+        acknowledges the existing verified Meko artifact into YSQL without duplicating Meko evidence.
+        """
+        active_job_id = resume_job_id or job_id or f"ybjob-{uuid.uuid4().hex[:10]}"
+        client, dp_id, session_cid, convs = self._connect_and_list(active_job_id)
+
+        all_revisions = _load_all_revisions_from_meko(
+            client, datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id
+        )
+        all_mappings = _load_all_alias_mappings_from_meko(
+            client, datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id
+        )
+
+        # Load earliest (original) decision record per decision_id from Meko
+        original_by_id: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        existing_replays_for_job: dict[str, dict[str, Any]] = {}
+        for c in sorted(convs, key=lambda x: x.get("created_at", "")):
+            meta = c.get("metadata") or {}
+            rtype = meta.get("record_type")
+            did = str(meta.get("decision_id") or "")
+            art_sha = meta.get("artifact_sha256")
+            if rtype == "decision_record" and did and did not in original_by_id and art_sha:
+                payload, _ = client.artifact_get_json(
+                    datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id, content_hash=art_sha
+                )
+                original_by_id[did] = (c, {**payload, "decision_artifact_sha256": art_sha})
+            elif rtype == "replay_comparison" and did and meta.get("batch_id") == active_job_id and art_sha:
+                existing_replays_for_job[did] = {
+                    "conversation_id": str(c.get("id")),
+                    "artifact_sha256": str(art_sha),
+                    "memory_id": meta.get("memory_id"),
+                }
+
+        yb_index.ensure_schema()
+
+        if resume_job_id:
+            job = yb_index.get_replay_job(resume_job_id)
+            if not job:
+                raise KeyError(f"Replay job '{resume_job_id}' not found in YugabyteDB.")
+            replay_ts = str(job["frozen_replayed_at"])
+            frozen_rule_shas = set(job.get("frozen_rule_shas") or [])
+            frozen_mapping_shas = set(job.get("frozen_mapping_shas") or [])
+            scope_mode = str(job["scope_mode"])
+            fallback_reason = None
+            live_revisions = [r for r in all_revisions if r.artifact_sha256 in frozen_rule_shas]
+            live_mappings = [m for m in all_mappings if m.artifact_sha256 in frozen_mapping_shas]
+            reason = str(job.get("reason") or reason)
+        else:
+            replay_ts = replayed_at or utc_now_iso()
+            sel = yb_index.select_replay_candidates(
+                dp_id,
+                exception_id=target_exception_id,
+                supplier_id=target_supplier_id,
+                sku=target_sku,
+                expected_decision_count=len(original_by_id),
+            )
+            scope_mode = str(sel["scope_mode"])
+            fallback_reason = sel.get("fallback_reason")
+            cand_ids = (
+                sorted(original_by_id.keys())
+                if sel["candidate_ids"] is None
+                else [d for d in sel["candidate_ids"] if d in original_by_id]
+            )
+            live_revisions = all_revisions
+            live_mappings = all_mappings
+            job = yb_index.create_replay_job(
+                job_id=active_job_id,
+                datapack_id=dp_id,
+                scope_mode=scope_mode,
+                target_exception_id=target_exception_id,
+                target_supplier_id=target_supplier_id,
+                target_sku=target_sku,
+                reason=reason,
+                frozen_replayed_at=replay_ts,
+                frozen_rule_shas=[r.artifact_sha256 for r in live_revisions],
+                frozen_mapping_shas=[m.artifact_sha256 for m in live_mappings],
+                frozen_candidate_ids=cand_ids,
+            )
+
+        governing = effective_governing_revisions(live_revisions, evaluated_at=replay_ts)
+        rev_by_key = {(r.revision.exception_id, r.revision.revision): r for r in live_revisions}
+
+        results: list[dict[str, Any]] = []
+        replayed_now = 0
+        reused_existing_meko = 0
+        already_completed = 0
+
+        for item in job.get("items") or []:
+            did = str(item["decision_id"])
+            if item.get("status") == "COMPLETED":
+                already_completed += 1
+                if did in existing_replays_for_job:
+                    ex = existing_replays_for_job[did]
+                    existing_payload, _ = client.artifact_get_json(
+                        datapack_id=dp_id,
+                        conversation_id=session_cid,
+                        agent_id=self.agent_id,
+                        content_hash=ex["artifact_sha256"],
+                    )
+                    results.append(
+                        {
+                            **existing_payload,
+                            "replay_artifact_sha256": ex["artifact_sha256"],
+                            "replay_conversation_id": ex["conversation_id"],
+                            "replay_memory_id": ex.get("memory_id"),
+                        }
+                    )
+                continue
+            if did not in original_by_id:
+                continue
+
+            # Vulnerable-boundary idempotency check: if Meko ALREADY holds this (job_id, decision_id)
+            # replay artifact (from a crash right after Meko write and before SQL ack), verify & ack in SQL
+            # without writing any duplicate Meko memory/artifact/conversation!
+            if did in existing_replays_for_job:
+                ex = existing_replays_for_job[did]
+                existing_payload, _ = client.artifact_get_json(
+                    datapack_id=dp_id,
+                    conversation_id=session_cid,
+                    agent_id=self.agent_id,
+                    content_hash=ex["artifact_sha256"],
+                )
+                rep_full = {
+                    **existing_payload,
+                    "replay_artifact_sha256": ex["artifact_sha256"],
+                    "replay_conversation_id": ex["conversation_id"],
+                    "replay_memory_id": ex.get("memory_id"),
+                }
+                yb_index.upsert_single_replay_outcome(dp_id, rep_full)
+                reused_existing_meko += 1
+                results.append(rep_full)
+                continue
+
+            orig_conv, orig = original_by_id[did]
+            intake_sha = (orig.get("intake_evidence") or {}).get("intake_artifact_sha256")
+            if intake_sha:
+                intake_payload, _ = client.artifact_get_json(
+                    datapack_id=dp_id,
+                    conversation_id=session_cid,
+                    agent_id=self.agent_id,
+                    content_hash=intake_sha,
+                )
+                raw_request = ReturnRequest.from_dict(intake_payload)
+            else:
+                raw_request = ReturnRequest.from_dict(orig.get("raw_request") or orig["request"])
+
+            if not (raw_request.supplier_id.strip() and raw_request.sku.strip()):
+                l_query = (
+                    f"INTAKE_LEARNING_MAPPING {raw_request.warehouse_code} "
+                    f"{raw_request.raw_supplier_text} {raw_request.raw_part_text} {raw_request.raw_intake_text}"
+                ).strip()
+                l_ctx = client.context_search(
+                    datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id, query=l_query, limit=12
+                )
+                l_scores: dict[str, float] = {}
+                for k in (l_ctx.get("results") or {}).get("knowledge_base") or []:
+                    k_mid = (k.get("metadata_filters") or {}).get("memory_id")
+                    k_sc = k.get("rerank_score")
+                    if k_mid and isinstance(k_sc, (int, float)):
+                        l_scores[str(k_mid)] = round(float(k_sc), 4)
+                scored_maps = [
+                    LoadedAliasMapping(
+                        mapping=lm.mapping,
+                        artifact_sha256=lm.artifact_sha256,
+                        memory_id=lm.memory_id,
+                        conversation_id=lm.conversation_id,
+                        promoted=lm.promoted,
+                        meko_search_score=l_scores.get(lm.memory_id or ""),
+                    )
+                    for lm in live_mappings
+                ]
+                request, replay_learning = resolve_intake_learning(
+                    raw_request, scored_maps, evaluated_at=replay_ts, mode="meko_semantic"
+                )
+            else:
+                request, replay_learning = resolve_intake_learning(
+                    raw_request, [], evaluated_at=replay_ts, mode="meko_semantic"
+                )
+
+            query = f"SUPPLIER_EXCEPTION {request.supplier_id} {request.supplier_name} {request.sku} {request.lot_code}".strip()
+            ctx_hits = client.context_search(
+                datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id, query=query, limit=10
+            )
+            score_by_mid: dict[str, float] = {}
+            for k in (ctx_hits.get("results") or {}).get("knowledge_base") or []:
+                k_mid = (k.get("metadata_filters") or {}).get("memory_id")
+                k_score = k.get("rerank_score")
+                if k_mid and isinstance(k_score, (int, float)):
+                    score_by_mid[str(k_mid)] = round(float(k_score), 4)
+            scored_revs = [
+                LoadedRevision(
+                    revision=r.revision,
+                    artifact_sha256=r.artifact_sha256,
+                    memory_id=r.memory_id,
+                    conversation_id=r.conversation_id,
+                    promoted=r.promoted,
+                    meko_search_score=score_by_mid.get(r.memory_id or ""),
+                )
+                for r in live_revisions
+            ]
+
+            if not replay_learning.resolved:
+                replay_eval = evaluate_return_policy(raw_request, scored_revs, evaluated_at=replay_ts)
+                replay_eval.outcome = DecisionOutcome.HOLD_FOR_REVIEW.value
+                replay_eval.reason_code = replay_learning.reason_code
+                replay_eval.summary = replay_learning.summary
+                replay_eval.applied_exception_id = None
+                replay_eval.applied_revision = None
+                replay_eval.applied_artifact_sha256 = None
+                replay_eval.applied_memory_id = None
+                replay_eval.applied_approved_by = None
+            else:
+                replay_eval = evaluate_return_policy(request, scored_revs, evaluated_at=replay_ts)
+
+            before_outcome = str(orig.get("outcome"))
+            after_outcome = replay_eval.outcome
+            before_applied = orig.get("applied_exception")
+            after_applied = (
+                {
+                    "exception_id": replay_eval.applied_exception_id,
+                    "revision": replay_eval.applied_revision,
+                    "artifact_sha256": replay_eval.applied_artifact_sha256,
+                    "memory_id": replay_eval.applied_memory_id,
+                    "approved_by": replay_eval.applied_approved_by,
+                }
+                if replay_eval.applied_exception_id
+                else None
+            )
+
+            stale_evidence = False
+            lot_scope_diff: dict[str, Any] | None = None
+            if before_applied and before_applied.get("exception_id"):
+                eid = before_applied["exception_id"]
+                old_num = int(before_applied["revision"])
+                old_rev = rev_by_key.get((eid, old_num))
+                gov_rev = governing.get(eid)
+                if gov_rev and gov_rev.revision.revision > old_num:
+                    stale_evidence = True
+                    old_lots = set(old_rev.revision.lot_scope) if old_rev else set()
+                    new_lots = (
+                        set()
+                        if gov_rev.revision.approval_status == ApprovalStatus.REVOKED.value
+                        else set(gov_rev.revision.lot_scope)
+                    )
+                    lot_scope_diff = {
+                        "exception_id": eid,
+                        "from_revision": old_num,
+                        "to_revision": gov_rev.revision.revision,
+                        "to_status": gov_rev.revision.approval_status,
+                        "removed_lots": sorted(old_lots - new_lots),
+                        "added_lots": sorted(new_lots - old_lots),
+                        "retained_lots": sorted(old_lots & new_lots),
+                        "old_artifact_sha256": before_applied.get("artifact_sha256"),
+                        "new_artifact_sha256": gov_rev.artifact_sha256,
+                    }
+
+            if before_outcome != after_outcome:
+                delta_status = ReplayDeltaStatus.IMPACTED_OUTCOME_CHANGED.value
+            elif after_outcome == DecisionOutcome.APPROVE_EXCEPTION_RETURN.value:
+                delta_status = ReplayDeltaStatus.UNCHANGED_STILL_COVERED.value
+            elif after_outcome == DecisionOutcome.HOLD_FOR_REVIEW.value:
+                delta_status = ReplayDeltaStatus.UNCHANGED_HOLD.value
+            else:
+                delta_status = ReplayDeltaStatus.UNCHANGED_OUT_OF_SCOPE.value
+
+            replay_conv_id = client.create_conversation(
+                datapack_id=dp_id,
+                agent_id=self.agent_id,
+                session_id=f"replay-{did}-{active_job_id}",
+                title=f"Replay {did}: {before_outcome} -> {after_outcome} ({delta_status})",
+                metadata={
+                    "record_type": "replay_comparison_in_progress",
+                    "decision_id": did,
+                    "batch_id": active_job_id,
+                },
+            )
+
+            replay_record: dict[str, Any] = {
+                "record_type": "replay_comparison",
+                "replay_batch_id": active_job_id,
+                "scope_mode": scope_mode,
+                "decision_id": did,
+                "request_id": request.request_id,
+                "run_state": RunState.REPLAYED.value,
+                "replayed_at": replay_ts,
+                "reason": reason,
+                "auditor_agent_id": self.agent_id,
+                "replay_conversation_id": replay_conv_id,
+                "delta_status": delta_status,
+                "impacted": before_outcome != after_outcome,
+                "stale_evidence_detected": stale_evidence,
+                "historical_claim_preserved": True,
+                "before": {
+                    "outcome": before_outcome,
+                    "restocking_fee_pct": orig.get("restocking_fee_pct"),
+                    "return_window_days": orig.get("return_window_days"),
+                    "reason_code": orig.get("reason_code"),
+                    "summary": orig.get("summary"),
+                    "applied_exception": before_applied,
+                    "decision_artifact_sha256": orig.get("decision_artifact_sha256"),
+                    "decision_conversation_id": orig_conv.get("id"),
+                    "evaluated_at": orig.get("evaluated_at"),
+                },
+                "after": {
+                    "outcome": after_outcome,
+                    "restocking_fee_pct": replay_eval.restocking_fee_pct,
+                    "return_window_days": replay_eval.return_window_days,
+                    "reason_code": replay_eval.reason_code,
+                    "summary": replay_eval.summary,
+                    "applied_exception": after_applied,
+                    "learning_resolution": replay_learning.to_dict(),
+                    "candidates_evaluated": [c.to_dict() for c in replay_eval.candidates],
+                },
+                "restocking_fee_delta_pct": int(replay_eval.restocking_fee_pct)
+                - int(orig.get("restocking_fee_pct", 0)),
+                "lot_scope_diff": lot_scope_diff,
+                "request": request.to_dict(),
+            }
+
+            art = client.artifact_put_json(
+                datapack_id=dp_id,
+                conversation_id=replay_conv_id,
+                agent_id=self.agent_id,
+                filename=f"{did}-replay-{active_job_id}.json",
+                payload=replay_record,
+            )
+            mem_text = (
+                f"REPLAY_RESULT {did} batch={active_job_id} scope={scope_mode} | delta={delta_status} "
+                f"| impacted={replay_record['impacted']} stale={stale_evidence} "
+                f"| before={before_outcome} after={after_outcome} | replay_sha256={art['content_hash']}"
+            )
+            mem_id, _ = client.memory_add(
+                datapack_id=dp_id,
+                conversation_id=replay_conv_id,
+                agent_id=self.agent_id,
+                text=mem_text,
+                metadata={
+                    "record_type": "replay_comparison",
+                    "decision_id": did,
+                    "batch_id": active_job_id,
+                    "delta_status": delta_status,
+                    "impacted": replay_record["impacted"],
+                    "stale_evidence_detected": stale_evidence,
+                    "artifact_sha256": art["content_hash"],
+                },
+            )
+            client.update_conversation_metadata(
+                datapack_id=dp_id,
+                conversation_id=replay_conv_id,
+                agent_id=self.agent_id,
+                metadata={
+                    "record_type": "replay_comparison",
+                    "decision_id": did,
+                    "batch_id": active_job_id,
+                    "scope_mode": scope_mode,
+                    "delta_status": delta_status,
+                    "impacted": replay_record["impacted"],
+                    "stale_evidence_detected": stale_evidence,
+                    "run_state": RunState.REPLAYED.value,
+                    "artifact_sha256": art["content_hash"],
+                    "artifact_id": art.get("artifact_id"),
+                    "memory_id": mem_id,
+                },
+            )
+            client.add_message(
+                datapack_id=dp_id,
+                conversation_id=replay_conv_id,
+                agent_id=self.agent_id,
+                input_text=f"Checkpointed replay ({scope_mode}) for {did} job={active_job_id}.",
+                output_text=f"Delta={delta_status}: {before_outcome} -> {after_outcome} (sha256={art['content_hash']}).",
+                reasoning=replay_eval.summary,
+                plan=["load frozen rule snapshot", "re-run typed policy", "artifact_put immutable replay", "acknowledge YSQL checkpoint"],
+                metadata={"record_type": "replay_comparison", "decision_id": did, "batch_id": active_job_id, "artifact_sha256": art["content_hash"]},
+                seed=f"replay-{did}-{active_job_id}",
+            )
+
+            rep_full = {
+                **replay_record,
+                "replay_artifact_sha256": art["content_hash"],
+                "replay_memory_id": mem_id,
+            }
+
+            # Test hook right at the vulnerable boundary: Meko write succeeded, SQL ack has NOT happened yet!
+            if on_after_meko_before_sql_ack is not None:
+                on_after_meko_before_sql_ack(did)
+
+            yb_index.upsert_single_replay_outcome(dp_id, rep_full)
+            replayed_now += 1
+            results.append(rep_full)
+
+        final_job = yb_index.mark_replay_job_completed(active_job_id)
+        all_impacted_in_run = sorted({r["decision_id"] for r in results if r.get("impacted")})
+        return {
+            "job_id": active_job_id,
+            "datapack_id": dp_id,
+            "scope_mode": scope_mode,
+            "fallback_reason": fallback_reason,
+            "frozen_replayed_at": replay_ts,
+            "candidate_ids": list(final_job.get("frozen_candidate_ids") or []),
+            "candidate_count": len(final_job.get("frozen_candidate_ids") or []),
+            "replayed_now_count": replayed_now,
+            "reused_existing_meko_count": reused_existing_meko,
+            "already_completed_count": already_completed,
+            "job_status": final_job.get("status"),
+            "impacted_decision_ids": all_impacted_in_run,
+            "results": results,
+        }
+
+    def reconcile_decision_with_evidence(
+        self,
+        yb_index: Any,
+        *,
+        decision_id: str,
+        note: str,
+        operator: str = "ops-director-priya",
+        replay_batch_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reconcile the latest YSQL follow-up item and write an attributable Meko evidence event.
+
+        Idempotent on retry: re-reconciling the same latest (replay_batch_id, decision_id)
+        returns the existing reconciled state & Meko SHA-256 without duplicating Meko writes.
+        """
+        client, dp_id, session_cid, convs = self._connect_and_list(f"reconcile-{decision_id}")
+        yb_index.ensure_schema()
+        latest = yb_index.get_latest_replay_state(dp_id, decision_id)
+        if not latest:
+            raise KeyError(f"No replay outcome indexed in YugabyteDB for decision_id={decision_id}.")
+        target_batch = str(latest["replay_batch_id"])
+        if replay_batch_id and replay_batch_id != target_batch:
+            raise ValueError(
+                f"Stale replay_batch_id '{replay_batch_id}'; latest replay batch for {decision_id} is '{target_batch}'."
+            )
+        if not latest.get("impacted") and latest.get("reconciliation_state") == "RECONCILED_NO_ACTION":
+            raise ValueError(f"Decision {decision_id} has no open follow-up action in latest batch {target_batch}.")
+
+        # Idempotent retry check
+        if latest.get("reconciliation_state") == "RECONCILED_BY_OPS" and latest.get("meko_reconciliation_sha256"):
+            return {
+                "idempotent_retry": True,
+                "datapack_id": dp_id,
+                "decision_id": decision_id,
+                "replay_batch_id": target_batch,
+                "reconciliation_state": "RECONCILED_BY_OPS",
+                "reconciled_by": latest.get("reconciled_by"),
+                "reconciliation_note": latest.get("reconciliation_note"),
+                "meko_reconciliation_sha256": latest.get("meko_reconciliation_sha256"),
+                "meko_reconciliation_conversation_id": latest.get("meko_reconciliation_conversation_id"),
+            }
+
+        # Check if Meko already holds a reconciliation event for this (target_batch, decision_id)
+        existing_rec_conv = next(
+            (
+                c
+                for c in convs
+                if (c.get("metadata") or {}).get("record_type") == "ops_reconciliation"
+                and (c.get("metadata") or {}).get("decision_id") == decision_id
+                and (c.get("metadata") or {}).get("replay_batch_id") == target_batch
+            ),
+            None,
+        )
+        if existing_rec_conv and (existing_rec_conv.get("metadata") or {}).get("artifact_sha256"):
+            rec_sha = str(existing_rec_conv["metadata"]["artifact_sha256"])
+            rec_cid = str(existing_rec_conv["id"])
+            updated = yb_index.mark_reconciled(
+                datapack_id=dp_id,
+                replay_batch_id=target_batch,
+                decision_id=decision_id,
+                note=note,
+                reconciled_by=operator,
+                meko_reconciliation_sha256=rec_sha,
+                meko_reconciliation_conversation_id=rec_cid,
+            )
+            return {
+                "idempotent_retry": True,
+                "datapack_id": dp_id,
+                **updated,
+            }
+
+        reconciled_at = utc_now_iso()
+        rec_conv_id = client.create_conversation(
+            datapack_id=dp_id,
+            agent_id=self.agent_id,
+            session_id=f"reconcile-{target_batch}-{decision_id}",
+            title=f"Ops Reconciliation {decision_id} ({target_batch})",
+            metadata={
+                "record_type": "ops_reconciliation_in_progress",
+                "decision_id": decision_id,
+                "replay_batch_id": target_batch,
+            },
+        )
+        rec_payload = {
+            "record_type": "ops_reconciliation",
+            "decision_id": decision_id,
+            "replay_batch_id": target_batch,
+            "reconciled_by": operator,
+            "reconciled_at": reconciled_at,
+            "reconciliation_note": note[:300],
+            "before_outcome": latest.get("before_outcome"),
+            "after_outcome": latest.get("after_outcome"),
+            "meko_before_sha256": latest.get("meko_before_sha256"),
+            "meko_replay_sha256": latest.get("meko_replay_sha256"),
+        }
+        art = client.artifact_put_json(
+            datapack_id=dp_id,
+            conversation_id=rec_conv_id,
+            agent_id=self.agent_id,
+            filename=f"{decision_id}-reconcile-{target_batch}.json",
+            payload=rec_payload,
+        )
+        client.update_conversation_metadata(
+            datapack_id=dp_id,
+            conversation_id=rec_conv_id,
+            agent_id=self.agent_id,
+            metadata={
+                "record_type": "ops_reconciliation",
+                "decision_id": decision_id,
+                "replay_batch_id": target_batch,
+                "reconciled_by": operator,
+                "reconciled_at": reconciled_at,
+                "artifact_sha256": art["content_hash"],
+                "artifact_id": art.get("artifact_id"),
+            },
+        )
+        client.add_message(
+            datapack_id=dp_id,
+            conversation_id=rec_conv_id,
+            agent_id=self.agent_id,
+            input_text=f"Reconcile impacted decision {decision_id} for replay batch {target_batch} by {operator}.",
+            output_text=(
+                f"Marked RECONCILED_BY_OPS in YugabyteDB YSQL and archived immutable evidence "
+                f"sha256={art['content_hash']} in Meko."
+            ),
+            reasoning=f"Operator note: {note[:300]}",
+            plan=["verify latest YSQL follow-up state", "artifact_put reconciliation evidence", "update YSQL reconciliation_state"],
+            metadata={
+                "record_type": "ops_reconciliation",
+                "decision_id": decision_id,
+                "replay_batch_id": target_batch,
+                "artifact_sha256": art["content_hash"],
+            },
+            seed=f"reconcile-{target_batch}-{decision_id}",
+        )
+        updated = yb_index.mark_reconciled(
+            datapack_id=dp_id,
+            replay_batch_id=target_batch,
+            decision_id=decision_id,
+            note=note,
+            reconciled_by=operator,
+            meko_reconciliation_sha256=art["content_hash"],
+            meko_reconciliation_conversation_id=rec_conv_id,
+        )
+        return {
+            "idempotent_retry": False,
+            "datapack_id": dp_id,
+            **updated,
         }
 
     def generate_audit_report(self) -> dict[str, Any]:

@@ -28,12 +28,18 @@ from exception_replay.meko_client import (  # noqa: E402
 from exception_replay.models import (  # noqa: E402
     ApprovalStatus,
     DecisionOutcome,
+    IntakeAliasMapping,
     ReplayDeltaStatus,
     ReturnRequest,
     RunState,
     SupplierExceptionRevision,
 )
-from exception_replay.policy import LoadedRevision, evaluate_return_policy  # noqa: E402
+from exception_replay.policy import (  # noqa: E402
+    LoadedAliasMapping,
+    LoadedRevision,
+    evaluate_return_policy,
+    resolve_intake_learning,
+)
 from exception_replay.scenarios import (  # noqa: E402
     corrective_v2_revisions,
     initial_return_requests,
@@ -209,6 +215,99 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertEqual(res.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertEqual(res.reason_code, "contradictory_duplicate_revision")
         self.assertIsNone(res.applied_exception_id)
+
+    def test_governed_learning_fail_closed_guardrails(self) -> None:
+        base_map = IntakeAliasMapping(
+            mapping_id="MAP-NB-4402",
+            revision=1,
+            source_phrase="NorthBay 4402 nitrile lip bearing",
+            warehouse_scope=["WH-MIDWEST-01"],
+            canonical_supplier_id="SUP-NORTHBAY",
+            canonical_supplier_name="NorthBay Precision Components",
+            canonical_sku="BRG-4402-SEAL",
+            canonical_part_description="Sealed radial ball bearing 4402",
+            supplier_evidence_ref="SUP-XREF-NB-4402",
+            approval_status=ApprovalStatus.APPROVED.value,
+            reason="Verified supplier xref",
+            approved_by="ops-director-priya",
+            approved_at="2026-12-10T10:00:00Z",
+            effective_from="2026-12-01T00:00:00Z",
+            effective_until="2027-03-31T23:59:59Z",
+            required_qualifiers=["seal", "sealed", "nitrile", "lip"],
+            forbidden_qualifiers=["open", "unsealed"],
+            supplier_aliases=["northbay", "nb"],
+        )
+        wrap = lambda m, sha, promoted=True, score=0.95: LoadedAliasMapping(
+            mapping=m, artifact_sha256=sha, memory_id=f"mem-{sha}", conversation_id=f"conv-{sha}",
+            promoted=promoted, meko_search_score=score,
+        )
+        mk_raw = lambda text, wh="WH-MIDWEST-01": ReturnRequest(
+            decision_id="DEC-RAW-T", request_id="RMA-RAW-T", warehouse_code=wh,
+            supplier_id="", supplier_name="", sku="", part_description="", lot_code="LOT-2026-Q4-A",
+            quantity=5, unit_cost_usd=18.5, days_since_delivery=8, intake_notes=text,
+            requested_at="2026-12-11T09:00:00Z", raw_intake_text=text,
+        )
+
+        # 1. Valid held-out paraphrase resolves
+        interp, res_ok = resolve_intake_learning(
+            mk_raw("NB sealed 4402 nitrile radial bearing"),
+            [wrap(base_map, "sha-m1")],
+            evaluated_at="2026-12-11T09:00:00Z",
+        )
+        self.assertTrue(res_ok.resolved)
+        self.assertEqual(interp.supplier_id, "SUP-NORTHBAY")
+        self.assertEqual(interp.sku, "BRG-4402-SEAL")
+
+        # 2. Unpromoted approved mapping fails closed
+        _, res_unprom = resolve_intake_learning(
+            mk_raw("NB sealed 4402 nitrile radial bearing"),
+            [wrap(base_map, "sha-m1", promoted=False)],
+            evaluated_at="2026-12-11T09:00:00Z",
+        )
+        self.assertFalse(res_unprom.resolved)
+        self.assertEqual(res_unprom.reason_code, "incomplete_mapping_publication")
+
+        # 3. Near-match open-cage qualifier rejected
+        _, res_nm = resolve_intake_learning(
+            mk_raw("NB open-cage 4402 bearing"),
+            [wrap(base_map, "sha-m1")],
+            evaluated_at="2026-12-11T09:00:00Z",
+        )
+        self.assertFalse(res_nm.resolved)
+        self.assertEqual(res_nm.reason_code, "near_match_qualifier_conflict")
+
+        # 4. Cross-supplier collision rejected
+        _, res_sup = resolve_intake_learning(
+            mk_raw("NorthBay Industrial Fasteners 4402 sealed bearing"),
+            [wrap(base_map, "sha-m1")],
+            evaluated_at="2026-12-11T09:00:00Z",
+        )
+        self.assertFalse(res_sup.resolved)
+        self.assertEqual(res_sup.reason_code, "cross_supplier_collision")
+
+        # 5. Effective revocation v2 retires v1 without fallback
+        revoked_v2 = IntakeAliasMapping(
+            **{**base_map.to_dict(), "revision": 2, "supersedes_revision": 1, "approval_status": ApprovalStatus.REVOKED.value}
+        )
+        _, res_rev = resolve_intake_learning(
+            mk_raw("NB sealed 4402 nitrile radial bearing"),
+            [wrap(base_map, "sha-m1"), wrap(revoked_v2, "sha-m2")],
+            evaluated_at="2026-12-11T09:00:00Z",
+        )
+        self.assertFalse(res_rev.resolved)
+        self.assertEqual(res_rev.reason_code, "mapping_revoked")
+
+        # 6. Conflicting active mappings hold deterministically
+        conflict_b = IntakeAliasMapping(
+            **{**base_map.to_dict(), "mapping_id": "MAP-NB-4402-B", "canonical_sku": "BRG-4402-ALT"}
+        )
+        _, res_conf = resolve_intake_learning(
+            mk_raw("NB sealed 4402 nitrile radial bearing"),
+            [wrap(base_map, "sha-m1"), wrap(conflict_b, "sha-m-alt")],
+            evaluated_at="2026-12-11T09:00:00Z",
+        )
+        self.assertFalse(res_conf.resolved)
+        self.assertEqual(res_conf.reason_code, "conflicting_learned_mappings")
 
 
 class LiveMekoIntegrationTests(unittest.TestCase):
@@ -422,7 +521,111 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-        # 8. Dependency failure proof (fail-closed when Meko MCP is unreachable)
+        # 8. Live Slice 1 end-to-end governed learning loop on Meko:
+        # messy intake holds -> operator approves & promotes scoped mapping -> fresh independent session resolves held-out paraphrase!
+        messy_1 = ReturnRequest(
+            decision_id="DEC-LEARN-HOLD-01",
+            request_id="RMA-LEARN-01",
+            warehouse_code="WH-MIDWEST-01",
+            supplier_id="",
+            supplier_name="",
+            sku="",
+            part_description="",
+            lot_code="LOT-2026-Q4-A",
+            quantity=5,
+            unit_cost_usd=18.50,
+            days_since_delivery=9,
+            intake_notes="NorthBay 4402 nitrile lip bearing weeping on bench test",
+            requested_at="2026-12-11T10:10:00Z",
+            raw_intake_text="NorthBay 4402 nitrile lip bearing weeping on bench test",
+        )
+        ReturnsIntakeAgent(datapack_name=dp).capture_intake(messy_1)
+        hold_dec = ReturnsEvaluatorAgent(datapack_name=dp).evaluate_decision(
+            messy_1.decision_id, evaluated_at="2026-12-11T10:10:00Z", run_label="before-learning"
+        )
+        self.assertEqual(hold_dec["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertFalse(hold_dec["learning_resolution"]["resolved"])
+
+        # Operator reviews hold and publishes approved, promoted scoped learning to Meko Collective Memory
+        approved_map = IntakeAliasMapping(
+            mapping_id="MAP-NB-4402-WH01",
+            revision=1,
+            source_phrase="NorthBay 4402 nitrile lip bearing",
+            warehouse_scope=["WH-MIDWEST-01", "WH-EAST-02"],
+            canonical_supplier_id="SUP-NORTHBAY",
+            canonical_supplier_name="NorthBay Precision Components",
+            canonical_sku="BRG-4402-SEAL",
+            canonical_part_description="Sealed radial ball bearing 4402 (nitrile lip)",
+            supplier_evidence_ref="SUP-XREF-NB-4402-REV1",
+            approval_status=ApprovalStatus.APPROVED.value,
+            reason="Verified supplier cross-reference after DEC-LEARN-HOLD-01.",
+            approved_by="ops-director-priya",
+            approved_at="2026-12-11T10:12:00Z",
+            effective_from="2026-12-01T00:00:00Z",
+            effective_until="2027-03-31T23:59:59Z",
+            required_qualifiers=["seal", "sealed", "nitrile", "lip", "rubber-lip"],
+            forbidden_qualifiers=["open", "unsealed", "open-cage", "shielded"],
+            supplier_aliases=["northbay", "north bay", "nb"],
+            source_decision_id="DEC-LEARN-HOLD-01",
+        )
+        map_rec = SupplierPolicyStewardAgent(datapack_name=dp).record_alias_mapping(approved_map)
+        self.assertTrue(map_rec["promoted"])
+
+        # Fresh independent session evaluates held-out unseen paraphrase -> resolves via Meko Collective Memory!
+        paraphrase_2 = ReturnRequest(
+            decision_id="DEC-LEARN-PARA-02",
+            request_id="RMA-LEARN-02",
+            warehouse_code="WH-EAST-02",
+            supplier_id="",
+            supplier_name="",
+            sku="",
+            part_description="",
+            lot_code="LOT-2026-Q4-A",
+            quantity=8,
+            unit_cost_usd=18.50,
+            days_since_delivery=6,
+            intake_notes="NB sealed radial ball bearing 4402 rubber-lip cure issue",
+            requested_at="2026-12-11T10:15:00Z",
+            raw_intake_text="NB sealed radial ball bearing 4402 rubber-lip cure issue",
+        )
+        ReturnsIntakeAgent(datapack_name=dp).capture_intake(paraphrase_2)
+        resolved_dec = ReturnsEvaluatorAgent(datapack_name=dp).evaluate_decision(
+            paraphrase_2.decision_id, evaluated_at="2026-12-11T10:15:00Z", run_label="after-learning"
+        )
+        self.assertEqual(resolved_dec["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+        self.assertEqual(resolved_dec["learning_resolution"]["applied_mapping_id"], "MAP-NB-4402-WH01")
+        self.assertIsNotNone(resolved_dec["learning_resolution"]["applied_meko_score"])
+
+        # Audit reconstruction includes the governed intake learning artifact & steward trace!
+        audit_learn = auditor.reconstruct_decision_audit("DEC-LEARN-PARA-02")
+        self.assertTrue(audit_learn["all_sha256_verified"])
+        self.assertTrue(any("MAP-NB-4402-WH01" in a["role"] for a in audit_learn["verified_artifacts"]))
+
+        # Near-match raw paraphrase still fails closed!
+        near_raw = ReturnRequest(
+            decision_id="DEC-LEARN-NEAR-03",
+            request_id="RMA-LEARN-03",
+            warehouse_code="WH-MIDWEST-01",
+            supplier_id="",
+            supplier_name="",
+            sku="",
+            part_description="",
+            lot_code="LOT-2026-Q4-A",
+            quantity=4,
+            unit_cost_usd=14.20,
+            days_since_delivery=5,
+            intake_notes="NB open-cage 4402 ball bearing box return",
+            requested_at="2026-12-11T10:16:00Z",
+            raw_intake_text="NB open-cage 4402 ball bearing box return",
+        )
+        ReturnsIntakeAgent(datapack_name=dp).capture_intake(near_raw)
+        near_dec = ReturnsEvaluatorAgent(datapack_name=dp).evaluate_decision(
+            near_raw.decision_id, evaluated_at="2026-12-11T10:16:00Z", run_label="near-match-check"
+        )
+        self.assertEqual(near_dec["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(near_dec["reason_code"], "near_match_qualifier_conflict")
+
+        # 9. Dependency failure proof (fail-closed when Meko MCP is unreachable)
         fault_dec = ReturnsEvaluatorAgent(
             datapack_name=dp,
             mcp_url="http://127.0.0.1:17799/mcp",
@@ -611,6 +814,352 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             self.assertTrue(all(r["replay_batch_id"] == "batch-2-v3" for r in queue))
         finally:
             yb.reset_datapack(dp_id)
+
+    def test_ysql_selective_vs_full_replay_equivalence_v2_and_v3(self) -> None:
+        cfg = YugabyteConfig.from_env(schema=os.environ.get("YUGABYTE_TEST_SCHEMA", "exception_replay_test"))
+        if not cfg:
+            self.skipTest("YUGABYTE_YSQLSH not set; lightweight Meko-only mode")
+        ensure_meko_running()
+        yb = YugabyteOperationalIndex(cfg)
+        yb.wait_until_ready(timeout_seconds=10.0)
+
+        dp = "exception-replay-yb-sel-dp"
+        c = MekoMCPClient("test-yb-sel-clean")
+        c.initialize()
+        c.delete_datapack_if_exists(dp)
+        dp_id: str | None = None
+        try:
+            steward = SupplierPolicyStewardAgent(datapack_name=dp)
+            intake = ReturnsIntakeAgent(datapack_name=dp)
+            evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
+            auditor = AuditReplayAgent(datapack_name=dp)
+
+            # Seed v1 revisions + all 12 starter requests
+            for rev in initial_v1_revisions():
+                steward.record_exception_revision(rev)
+            for req in initial_return_requests():
+                intake.capture_intake(req)
+                evaluator.evaluate_decision(req.decision_id, evaluated_at="2026-12-09T17:00:00Z", run_label="v1")
+
+            # Record ONLY EXC-NB-402 v2 narrowing (lot A only) + post-restart DEC-RET-0013 (lot B -> STANDARD_POLICY_RETURN)
+            nb_v2 = corrective_v2_revisions()[0]
+            steward.record_exception_revision(nb_v2)
+            req_13 = post_restart_v2_request()
+            intake.capture_intake(req_13)
+            dec_13 = evaluator.evaluate_decision(req_13.decision_id, evaluated_at="2026-12-11T09:05:00Z", run_label="v2")
+            self.assertEqual(dec_13["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
+            self.assertIsNone(dec_13["applied_exception"])
+
+            # Also add an unresolved raw-intake hold to confirm selective YSQL picks up unresolved aliases too
+            raw_hold = ReturnRequest(
+                decision_id="DEC-RET-RAW-14",
+                request_id="RMA-RAW-14",
+                warehouse_code="WH-MIDWEST-01",
+                supplier_id="",
+                supplier_name="",
+                sku="",
+                part_description="",
+                lot_code="LOT-2026-Q4-A",
+                quantity=2,
+                unit_cost_usd=18.50,
+                days_since_delivery=5,
+                intake_notes="Unresolved NorthBay 4402 note",
+                requested_at="2026-12-11T09:06:00Z",
+                raw_intake_text="Unresolved NorthBay 4402 note",
+            )
+            intake.capture_intake(raw_hold)
+            evaluator.evaluate_decision(raw_hold.decision_id, evaluated_at="2026-12-11T09:06:00Z", run_label="v2")
+
+            snap = auditor.load_workspace_snapshot()
+            dp_id = snap["datapack_id"]
+            yb.reset_datapack(dp_id)
+            yb.sync_from_meko_snapshot(snap)
+
+            # 1. Selective replay for EXC-NB-402 v2 narrowing vs full replay
+            sel_v2 = auditor.replay_with_ysql_checkpoint(
+                yb,
+                job_id="ybjob-sel-v2",
+                target_exception_id="EXC-NB-402",
+                target_supplier_id="SUP-NORTHBAY",
+                target_sku="BRG-4402-SEAL",
+                reason="Selective v2 narrowing check",
+                replayed_at="2026-12-11T09:10:00Z",
+            )
+            self.assertEqual(sel_v2["scope_mode"], "selective_ysql")
+            self.assertEqual(sel_v2["job_status"], "COMPLETED")
+            # Skipped unrelated ValveCraft / BeltLine / ThermaPro / near-match SKUs!
+            self.assertLess(sel_v2["candidate_count"], 14)
+            self.assertIn("DEC-RET-0013", sel_v2["candidate_ids"])
+            self.assertIn("DEC-RET-RAW-14", sel_v2["candidate_ids"])
+            self.assertNotIn("DEC-RET-0008", sel_v2["candidate_ids"])
+            self.assertNotIn("DEC-RET-0009", sel_v2["candidate_ids"])
+
+            full_v2 = auditor.replay_decisions(
+                reason="Full v2 equivalence check",
+                replayed_at="2026-12-11T09:10:00Z",
+            )
+            # Exact behavioral equivalence: global impacted set matches 100%
+            self.assertEqual(sel_v2["impacted_decision_ids"], full_v2["impacted_decision_ids"])
+            self.assertEqual(sel_v2["impacted_decision_ids"], ["DEC-RET-0002", "DEC-RET-0003"])
+            full_v2_by_id = {r["decision_id"]: r for r in full_v2["results"]}
+            for r in sel_v2["results"]:
+                fr = full_v2_by_id[r["decision_id"]]
+                self.assertEqual(r["after"]["outcome"], fr["after"]["outcome"])
+                self.assertEqual(r["after"]["restocking_fee_pct"], fr["after"]["restocking_fee_pct"])
+                self.assertEqual(r["after"]["reason_code"], fr["after"]["reason_code"])
+                self.assertEqual(r["delta_status"], fr["delta_status"])
+
+            # 2. Record EXC-NB-402 v3 expansion (lots A & B) and verify selective YSQL catches DEC-RET-0013!
+            nb_v3 = SupplierExceptionRevision(
+                exception_id="EXC-NB-402",
+                revision=3,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                part_description="Sealed radial ball bearing 4402 (nitrile lip)",
+                lot_scope=["LOT-2026-Q4-A", "LOT-2026-Q4-B"],
+                approval_status=ApprovalStatus.APPROVED.value,
+                action=DecisionOutcome.APPROVE_EXCEPTION_RETURN.value,
+                restocking_fee_pct=0,
+                return_window_days=90,
+                bulletin_ref="NB-RMA-2026-114-REV3",
+                reason="Re-included LOT-2026-Q4-B",
+                approved_by="ops-director-priya",
+                approved_at="2026-12-11T10:00:00Z",
+                effective_from="2026-12-11T10:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+                supersedes_revision=2,
+            )
+            steward.record_exception_revision(nb_v3)
+
+            sel_v3 = auditor.replay_with_ysql_checkpoint(
+                yb,
+                job_id="ybjob-sel-v3",
+                target_exception_id="EXC-NB-402",
+                target_supplier_id="SUP-NORTHBAY",
+                target_sku="BRG-4402-SEAL",
+                reason="Selective v3 expansion check",
+                replayed_at="2026-12-11T10:05:00Z",
+            )
+            self.assertEqual(sel_v3["scope_mode"], "selective_ysql")
+            self.assertIn("DEC-RET-0013", sel_v3["candidate_ids"])
+
+            full_v3 = auditor.replay_decisions(
+                reason="Full v3 equivalence check",
+                replayed_at="2026-12-11T10:05:00Z",
+            )
+            # Exact equivalence: both flag DEC-RET-0003 (still excluded) AND DEC-RET-0013 (newly eligible under v3)!
+            self.assertEqual(sel_v3["impacted_decision_ids"], full_v3["impacted_decision_ids"])
+            self.assertEqual(sel_v3["impacted_decision_ids"], ["DEC-RET-0003", "DEC-RET-0013"])
+            sel_v3_by_id = {r["decision_id"]: r for r in sel_v3["results"]}
+            self.assertEqual(sel_v3_by_id["DEC-RET-0013"]["after"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+            self.assertEqual(sel_v3_by_id["DEC-RET-0013"]["after"]["applied_exception"]["revision"], 3)
+            self.assertEqual(sel_v3_by_id["DEC-RET-0002"]["after"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+            self.assertEqual(sel_v3_by_id["DEC-RET-0002"]["delta_status"], ReplayDeltaStatus.UNCHANGED_STILL_COVERED.value)
+
+            # 3. Verify automatic full_fallback when scope is uncertain or YSQL index is incomplete
+            fb_broad = yb.select_replay_candidates(dp_id)
+            self.assertEqual(fb_broad["scope_mode"], "full_fallback")
+            self.assertEqual(fb_broad["fallback_reason"], "broad_or_uncertain_scope")
+
+            fb_inc = yb.select_replay_candidates(
+                dp_id,
+                exception_id="EXC-NB-402",
+                supplier_id="SUP-NORTHBAY",
+                sku="BRG-4402-SEAL",
+                expected_decision_count=99,
+            )
+            self.assertEqual(fb_inc["scope_mode"], "full_fallback")
+            self.assertIn("ysql_index_incomplete", str(fb_inc["fallback_reason"]))
+        finally:
+            if dp_id:
+                yb.reset_datapack(dp_id)
+            c.delete_datapack_if_exists(dp)
+
+    def test_ysql_checkpoint_crash_resume_vulnerable_boundary_and_reconcile(self) -> None:
+        cfg = YugabyteConfig.from_env(schema=os.environ.get("YUGABYTE_TEST_SCHEMA", "exception_replay_test"))
+        if not cfg:
+            self.skipTest("YUGABYTE_YSQLSH not set; lightweight Meko-only mode")
+        ensure_meko_running()
+        yb = YugabyteOperationalIndex(cfg)
+        yb.wait_until_ready(timeout_seconds=10.0)
+
+        dp = "exception-replay-yb-crash-dp"
+        c = MekoMCPClient("test-yb-crash-clean")
+        c.initialize()
+        c.delete_datapack_if_exists(dp)
+        dp_id: str | None = None
+        try:
+            steward = SupplierPolicyStewardAgent(datapack_name=dp)
+            intake = ReturnsIntakeAgent(datapack_name=dp)
+            evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
+            auditor = AuditReplayAgent(datapack_name=dp)
+
+            # Seed EXC-NB-402 v1 + 3 NorthBay decisions (lots A, B, C)
+            steward.record_exception_revision(initial_v1_revisions()[0])
+            for req in initial_return_requests()[:3]:
+                intake.capture_intake(req)
+                evaluator.evaluate_decision(req.decision_id, evaluated_at="2026-12-09T17:00:00Z", run_label="v1")
+
+            # Record v2 narrowing (lot A only) and sync to YSQL
+            steward.record_exception_revision(corrective_v2_revisions()[0])
+            snap = auditor.load_workspace_snapshot()
+            dp_id = snap["datapack_id"]
+            yb.reset_datapack(dp_id)
+            yb.sync_from_meko_snapshot(snap)
+
+            # Controlled crash right at the vulnerable boundary: AFTER Meko write for DEC-RET-0002, BEFORE SQL ack!
+            def crash_on_second(did: str) -> None:
+                if did == "DEC-RET-0002":
+                    raise RuntimeError("Simulated mid-batch crash after Meko write and before YSQL ack")
+
+            with self.assertRaisesRegex(RuntimeError, "Simulated mid-batch crash"):
+                auditor.replay_with_ysql_checkpoint(
+                    yb,
+                    job_id="ybjob-crash-proof",
+                    target_exception_id="EXC-NB-402",
+                    target_supplier_id="SUP-NORTHBAY",
+                    target_sku="BRG-4402-SEAL",
+                    reason="Crash/resume boundary test",
+                    replayed_at="2026-12-11T09:10:00Z",
+                    on_after_meko_before_sql_ack=crash_on_second,
+                )
+
+            # Inspect crashed checkpoint state in YSQL
+            mid_job = yb.get_replay_job("ybjob-crash-proof")
+            self.assertIsNotNone(mid_job)
+            self.assertEqual(mid_job["status"], "RUNNING")
+            mid_status = {it["decision_id"]: it["status"] for it in mid_job["items"]}
+            self.assertEqual(mid_status, {"DEC-RET-0001": "COMPLETED", "DEC-RET-0002": "PENDING", "DEC-RET-0003": "PENDING"})
+
+            # Record a NEWER v3 revision BEFORE resuming to prove the resumed job respects its frozen v2 snapshot!
+            nb_v3 = SupplierExceptionRevision(
+                exception_id="EXC-NB-402",
+                revision=3,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                part_description="Sealed radial ball bearing 4402 (nitrile lip)",
+                lot_scope=["LOT-2026-Q4-A", "LOT-2026-Q4-B", "LOT-2026-Q4-C"],
+                approval_status=ApprovalStatus.APPROVED.value,
+                action=DecisionOutcome.APPROVE_EXCEPTION_RETURN.value,
+                restocking_fee_pct=0,
+                return_window_days=90,
+                bulletin_ref="NB-RMA-2026-114-REV3",
+                reason="Post-crash revision that MUST NOT leak into frozen crash-resumed job",
+                approved_by="ops-director-priya",
+                approved_at="2026-12-11T10:00:00Z",
+                effective_from="2026-12-11T08:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+                supersedes_revision=2,
+            )
+            steward.record_exception_revision(nb_v3)
+
+            # Resume job idempotently!
+            resumed = auditor.replay_with_ysql_checkpoint(yb, resume_job_id="ybjob-crash-proof")
+            self.assertEqual(resumed["job_status"], "COMPLETED")
+            self.assertEqual(resumed["already_completed_count"], 1)
+            self.assertEqual(resumed["reused_existing_meko_count"], 1)
+            self.assertEqual(resumed["replayed_now_count"], 1)
+            # Frozen v2 snapshot preserved: DEC-RET-0002 & DEC-RET-0003 both impacted despite post-crash v3!
+            self.assertEqual(resumed["impacted_decision_ids"], ["DEC-RET-0002", "DEC-RET-0003"])
+
+            # Verify ZERO duplicate Meko replay conversations for ybjob-crash-proof and ZERO skipped decisions!
+            snap_after = auditor.load_workspace_snapshot()
+            job_replays = [r for r in snap_after["replays"] if r["replay_batch_id"] == "ybjob-crash-proof"]
+            self.assertEqual(sorted(r["decision_id"] for r in job_replays), ["DEC-RET-0001", "DEC-RET-0002", "DEC-RET-0003"])
+            self.assertEqual(len(job_replays), 3)
+
+            # Live operator reconciliation against latest YSQL state + Meko evidence + idempotent retry
+            self.assertEqual(yb.summary(dp_id)["ops_followup_open"], 2)
+            rec1 = auditor.reconcile_decision_with_evidence(
+                yb,
+                decision_id="DEC-RET-0002",
+                note="Credit memo CM-402-B reconciled with supplier RMA.",
+                operator="ops-director-priya",
+            )
+            self.assertFalse(rec1["idempotent_retry"])
+            self.assertEqual(rec1["reconciliation_state"], "RECONCILED_BY_OPS")
+            self.assertTrue(rec1["meko_reconciliation_sha256"])
+            self.assertEqual(yb.summary(dp_id)["ops_followup_open"], 1)
+
+            # Audit reconstruction verifies Meko reconciliation artifact SHA-256 & trace
+            audit_rec = auditor.reconstruct_decision_audit("DEC-RET-0002")
+            self.assertTrue(audit_rec["all_sha256_verified"])
+            self.assertEqual(len(audit_rec["reconciliations"]), 1)
+            self.assertEqual(
+                audit_rec["reconciliations"][0]["reconciliation_artifact_sha256"],
+                rec1["meko_reconciliation_sha256"],
+            )
+
+            # Retry exact reconciliation -> idempotent, zero duplicate Meko records!
+            rec2 = auditor.reconcile_decision_with_evidence(
+                yb,
+                decision_id="DEC-RET-0002",
+                note="Duplicate retry click",
+                operator="ops-director-priya",
+            )
+            self.assertTrue(rec2["idempotent_retry"])
+            self.assertEqual(rec2["meko_reconciliation_sha256"], rec1["meko_reconciliation_sha256"])
+            audit_rec_after = auditor.reconstruct_decision_audit("DEC-RET-0002")
+            self.assertEqual(len(audit_rec_after["reconciliations"]), 1)
+
+            # Verify HTTP POST /api/reconcile + same-origin/JSON hardening
+            srv = create_server(host="127.0.0.1", port=0, datapack_name=dp, yugabyte_config=cfg)
+            ui_port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                req_ok = urllib.request.Request(
+                    f"http://127.0.0.1:{ui_port}/api/reconcile",
+                    data=json.dumps({
+                        "decision_id": "DEC-RET-0003",
+                        "note": "Reconciled via UI endpoint",
+                        "operator": "ops-director-priya",
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{ui_port}"},
+                    method="POST",
+                )
+                resp_ok = json.loads(urllib.request.urlopen(req_ok, timeout=15).read().decode("utf-8"))
+                self.assertEqual(resp_ok["reconciliation_state"], "RECONCILED_BY_OPS")
+                self.assertFalse(resp_ok["idempotent_retry"])
+                self.assertEqual(yb.summary(dp_id)["ops_followup_open"], 0)
+
+                # Retry via HTTP -> idempotent_retry=True
+                req_retry = urllib.request.Request(
+                    f"http://127.0.0.1:{ui_port}/api/reconcile",
+                    data=json.dumps({
+                        "decision_id": "DEC-RET-0003",
+                        "note": "Retry via UI",
+                        "operator": "ops-director-priya",
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{ui_port}"},
+                    method="POST",
+                )
+                resp_retry = json.loads(urllib.request.urlopen(req_retry, timeout=15).read().decode("utf-8"))
+                self.assertTrue(resp_retry["idempotent_retry"])
+                self.assertEqual(
+                    resp_retry["meko_reconciliation_sha256"],
+                    resp_ok["meko_reconciliation_sha256"],
+                )
+
+                # Cross-origin POST /api/reconcile -> 403
+                bad_origin = urllib.request.Request(
+                    f"http://127.0.0.1:{ui_port}/api/reconcile",
+                    data=json.dumps({"decision_id": "DEC-RET-0003", "note": "evil"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                    urllib.request.urlopen(bad_origin, timeout=5)
+                self.assertEqual(ctx_403.exception.code, 403)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            if dp_id:
+                yb.reset_datapack(dp_id)
+            c.delete_datapack_if_exists(dp)
 
 
 if __name__ == "__main__":

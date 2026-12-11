@@ -14,6 +14,7 @@ from .agents import (
     ReturnsIntakeAgent,
     SupplierPolicyStewardAgent,
 )
+from .eval_harness import run_abc_evaluation
 from .meko_client import (
     DEFAULT_DATAPACK_NAME,
     DEFAULT_PORT,
@@ -27,6 +28,7 @@ from .meko_client import (
 from .models import (
     ApprovalStatus,
     DecisionOutcome,
+    IntakeAliasMapping,
     ReturnRequest,
     SupplierExceptionRevision,
     utc_now_iso,
@@ -228,14 +230,15 @@ def cmd_intake(args: argparse.Namespace) -> int:
         supplier_id=args.supplier_id,
         supplier_name=args.supplier_name or args.supplier_id,
         sku=args.sku,
-        part_description=args.part_description or "Synthetic replacement part",
+        part_description=args.part_description or ("Synthetic replacement part" if args.sku else ""),
         lot_code=args.lot_code,
         quantity=args.quantity,
         unit_cost_usd=args.unit_cost,
         days_since_delivery=args.days_since_delivery,
-        intake_notes=args.notes or "CLI return intake",
+        intake_notes=args.notes or args.raw_text or "CLI return intake",
         requested_at=utc_now_iso(),
         scenario_tag=args.scenario_tag or "cli_intake",
+        raw_intake_text=args.raw_text or "",
     )
     res = ReturnsIntakeAgent(datapack_name=args.datapack, data_dir=data_dir).capture_intake(req)
     _print_json(res)
@@ -252,6 +255,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         args.decision_id,
         evaluated_at=args.evaluated_at,
         run_label=args.run_label,
+        learning_mode=args.learning_mode,
     )
     _print_json(res)
     return 0 if res.get("run_state") == "EVALUATED" else 2
@@ -282,6 +286,64 @@ def cmd_record_revision(args: argparse.Namespace) -> int:
     )
     res = SupplierPolicyStewardAgent(datapack_name=args.datapack, data_dir=data_dir).record_exception_revision(rev)
     _print_json(res)
+    return 0
+
+
+def cmd_record_learning(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    wh = [x.strip() for x in args.warehouses.split(",") if x.strip()]
+    req_q = [x.strip() for x in (args.required_qualifiers or "").split(",") if x.strip()]
+    bad_q = [x.strip() for x in (args.forbidden_qualifiers or "").split(",") if x.strip()]
+    aliases = [x.strip() for x in (args.supplier_aliases or "").split(",") if x.strip()]
+    mp = IntakeAliasMapping(
+        mapping_id=args.mapping_id,
+        revision=args.revision,
+        source_phrase=args.source_phrase,
+        warehouse_scope=wh or ["*"],
+        canonical_supplier_id=args.canonical_supplier_id,
+        canonical_supplier_name=args.canonical_supplier_name or args.canonical_supplier_id,
+        canonical_sku=args.canonical_sku,
+        canonical_part_description=args.canonical_part_description or "Replacement part",
+        supplier_evidence_ref=args.supplier_evidence_ref,
+        approval_status=args.approval_status,
+        reason=args.reason,
+        approved_by=args.approved_by if args.approval_status == ApprovalStatus.APPROVED.value else None,
+        approved_at=utc_now_iso() if args.approval_status == ApprovalStatus.APPROVED.value else None,
+        effective_from=args.effective_from,
+        effective_until=args.effective_until,
+        required_qualifiers=req_q,
+        forbidden_qualifiers=bad_q,
+        supplier_aliases=aliases,
+        source_decision_id=args.source_decision_id,
+        supersedes_revision=args.supersedes_revision,
+    )
+    res = SupplierPolicyStewardAgent(datapack_name=args.datapack, data_dir=data_dir).record_alias_mapping(mp)
+    _print_json(res)
+    return 0
+
+
+def cmd_eval_abc(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    report = run_abc_evaluation(datapack_name=args.eval_datapack, data_dir=data_dir)
+    if args.full_json:
+        _print_json(report)
+    else:
+        compact = {
+            "eval_datapack": report["eval_datapack"],
+            "split_note": report["split_note"],
+            "reviewer_work_assumption": report["reviewer_work_assumption"],
+            "arms": {
+                k: {
+                    "description": v["description"],
+                    "counts": v["counts"],
+                    "by_category": v["by_category"],
+                    "miss_count": len(v["misses"]),
+                    "misses_sample": v["misses"][:10],
+                }
+                for k, v in report["arms"].items()
+            },
+        }
+        _print_json(compact)
     return 0
 
 
@@ -410,6 +472,52 @@ def cmd_yb_affected(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_yb_replay(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    cfg = YugabyteConfig.from_env(
+        ysqlsh=args.yb_ysqlsh, host=args.yb_host, port=args.yb_port, schema=args.yb_schema
+    )
+    if not cfg:
+        raise SystemExit("YugabyteDB ysqlsh not found. Set YUGABYTE_YSQLSH or pass --yb-ysqlsh.")
+    yb = YugabyteOperationalIndex(cfg)
+    yb.wait_until_ready(timeout_seconds=10.0)
+    auditor = AuditReplayAgent(datapack_name=args.datapack, data_dir=data_dir)
+    if not args.resume_job_id:
+        yb.sync_from_meko_snapshot(auditor.load_workspace_snapshot())
+    res = auditor.replay_with_ysql_checkpoint(
+        yb,
+        job_id=args.job_id,
+        resume_job_id=args.resume_job_id,
+        target_exception_id=args.exception_id,
+        target_supplier_id=args.supplier_id,
+        target_sku=args.sku,
+        reason=args.reason,
+    )
+    _print_json({k: v for k, v in res.items() if k != "results"})
+    return 0
+
+
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    cfg = YugabyteConfig.from_env(
+        ysqlsh=args.yb_ysqlsh, host=args.yb_host, port=args.yb_port, schema=args.yb_schema
+    )
+    if not cfg:
+        raise SystemExit("YugabyteDB ysqlsh not found. Set YUGABYTE_YSQLSH or pass --yb-ysqlsh.")
+    yb = YugabyteOperationalIndex(cfg)
+    yb.wait_until_ready(timeout_seconds=10.0)
+    auditor = AuditReplayAgent(datapack_name=args.datapack, data_dir=data_dir)
+    res = auditor.reconcile_decision_with_evidence(
+        yb,
+        decision_id=args.decision_id,
+        note=args.note,
+        operator=args.operator,
+        replay_batch_id=args.replay_batch_id,
+    )
+    _print_json(res)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="exception-replay", description="Exception Replay on Local Meko MCP")
     p.add_argument("--datapack", default=DEFAULT_DATAPACK_NAME, help="Meko datapack name")
@@ -431,9 +539,9 @@ def build_parser() -> argparse.ArgumentParser:
     i = sub.add_parser("intake", help="Agent 2: Capture one synthetic return request into Meko")
     i.add_argument("--decision-id", required=True)
     i.add_argument("--request-id", default=None)
-    i.add_argument("--supplier-id", required=True)
+    i.add_argument("--supplier-id", default="")
     i.add_argument("--supplier-name", default=None)
-    i.add_argument("--sku", required=True)
+    i.add_argument("--sku", default="")
     i.add_argument("--lot-code", default="")
     i.add_argument("--quantity", type=int, default=1)
     i.add_argument("--unit-cost", type=float, default=18.50)
@@ -441,6 +549,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--warehouse", default="WH-MIDWEST-01")
     i.add_argument("--part-description", default=None)
     i.add_argument("--notes", default=None)
+    i.add_argument("--raw-text", default=None, help="Raw messy warehouse/supplier text when canonical IDs are absent")
     i.add_argument("--scenario-tag", default=None)
     i.set_defaults(func=cmd_intake)
 
@@ -449,6 +558,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--run-label", default="cli-eval")
     e.add_argument("--evaluated-at", default=None)
     e.add_argument("--mcp-url", default=None)
+    e.add_argument("--learning-mode", default="meko_semantic", choices=["meko_semantic", "exact_normalized", "disabled"])
     e.set_defaults(func=cmd_evaluate)
 
     rv = sub.add_parser("record-revision", help="Agent 1: Record an immutable supplier exception revision in Meko")
@@ -469,6 +579,33 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--effective-from", default="2026-12-01T00:00:00Z")
     rv.add_argument("--effective-until", default="2027-03-31T23:59:59Z")
     rv.set_defaults(func=cmd_record_revision)
+
+    rl = sub.add_parser("record-learning", help="Agent 1: Record and promote an operator-approved intake alias learning")
+    rl.add_argument("--mapping-id", required=True)
+    rl.add_argument("--revision", type=int, default=1)
+    rl.add_argument("--supersedes-revision", type=int, default=None)
+    rl.add_argument("--source-phrase", required=True)
+    rl.add_argument("--warehouses", default="*")
+    rl.add_argument("--canonical-supplier-id", required=True)
+    rl.add_argument("--canonical-supplier-name", default=None)
+    rl.add_argument("--canonical-sku", required=True)
+    rl.add_argument("--canonical-part-description", default=None)
+    rl.add_argument("--supplier-evidence-ref", required=True)
+    rl.add_argument("--approval-status", default=ApprovalStatus.APPROVED.value)
+    rl.add_argument("--approved-by", default="ops-director-priya")
+    rl.add_argument("--reason", required=True)
+    rl.add_argument("--required-qualifiers", default="")
+    rl.add_argument("--forbidden-qualifiers", default="")
+    rl.add_argument("--supplier-aliases", default="")
+    rl.add_argument("--source-decision-id", default=None)
+    rl.add_argument("--effective-from", default="2026-12-01T00:00:00Z")
+    rl.add_argument("--effective-until", default="2027-03-31T23:59:59Z")
+    rl.set_defaults(func=cmd_record_learning)
+
+    ev = sub.add_parser("eval-abc", help="Run fair 50-case held-out A/B/C shared-learning evaluation on live Meko")
+    ev.add_argument("--eval-datapack", default="exception-replay-eval-abc")
+    ev.add_argument("--full-json", action="store_true")
+    ev.set_defaults(func=cmd_eval_abc)
 
     rp = sub.add_parser("replay", help="Agent 4: Replay historical decisions against current approved Meko revisions")
     rp.add_argument("--decision-ids", default=None, help="Comma-separated decision IDs (default: all)")
@@ -512,6 +649,30 @@ def build_parser() -> argparse.ArgumentParser:
     ya.add_argument("--yb-port", type=int, default=None)
     ya.add_argument("--yb-schema", default=None)
     ya.set_defaults(func=cmd_yb_affected)
+
+    yr = sub.add_parser("yb-replay", help="Run parameterized YSQL selective/checkpointed replay (or resume interrupted job)")
+    yr.add_argument("--job-id", default=None)
+    yr.add_argument("--resume-job-id", default=None)
+    yr.add_argument("--exception-id", default=None)
+    yr.add_argument("--supplier-id", default=None)
+    yr.add_argument("--sku", default=None)
+    yr.add_argument("--reason", default="YugabyteDB selective checkpointed replay")
+    yr.add_argument("--yb-ysqlsh", default=None)
+    yr.add_argument("--yb-host", default=None)
+    yr.add_argument("--yb-port", type=int, default=None)
+    yr.add_argument("--yb-schema", default=None)
+    yr.set_defaults(func=cmd_yb_replay)
+
+    rc = sub.add_parser("reconcile", help="Reconcile latest YSQL follow-up item and write Meko evidence event")
+    rc.add_argument("--decision-id", required=True)
+    rc.add_argument("--replay-batch-id", default=None)
+    rc.add_argument("--operator", default="ops-director-priya")
+    rc.add_argument("--note", required=True)
+    rc.add_argument("--yb-ysqlsh", default=None)
+    rc.add_argument("--yb-host", default=None)
+    rc.add_argument("--yb-port", type=int, default=None)
+    rc.add_argument("--yb-schema", default=None)
+    rc.set_defaults(func=cmd_reconcile)
 
     return p
 

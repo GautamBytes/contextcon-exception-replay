@@ -18,6 +18,9 @@ from .models import (
     ApprovalStatus,
     CandidateEvaluation,
     DecisionOutcome,
+    IntakeAliasMapping,
+    LearningResolutionResult,
+    MappingCandidateEvaluation,
     PolicyEvaluationResult,
     ReturnRequest,
     SupplierExceptionRevision,
@@ -746,3 +749,783 @@ def _annotate_all_candidates(
             )
         )
     return out
+
+
+# ---------------------------------------------------------------------------
+# Governed Intake Alias Learning Resolution (Meko Collective Memory -> Typed Intake)
+# ---------------------------------------------------------------------------
+
+MEKO_LEARNING_MIN_SCORE = 0.45
+
+_NORMALIZE_RE = re.compile(r"[^a-z0-9]+")
+_PART_NUM_RE = re.compile(r"\b(\d{3,5})\b")
+_SUPPLIER_COLLISION_WORDS = (
+    "fasteners",
+    "marine",
+    "distributors",
+    "distributor",
+    "wholesale",
+    "supply co",
+    "logistics",
+    "hardware",
+    "surplus",
+    "imports",
+    "aftermarket",
+)
+_KNOWN_SUPPLIER_TOKENS = (
+    "northbay",
+    "north bay",
+    "valvecraft",
+    "valve craft",
+    "beltline",
+    "belt line",
+    "thermapro",
+    "therma pro",
+    "apex",
+    "summit",
+    "meridian",
+    "ironworks",
+)
+
+
+@dataclass(frozen=True)
+class LoadedAliasMapping:
+    mapping: IntakeAliasMapping
+    artifact_sha256: str
+    memory_id: str | None
+    conversation_id: str
+    promoted: bool
+    meko_search_score: float | None = None
+
+
+def normalize_phrase(text: str) -> str:
+    return _NORMALIZE_RE.sub(" ", (text or "").lower()).strip()
+
+
+def _raw_intake_phrase(request: ReturnRequest) -> str:
+    parts = [
+        request.raw_supplier_text.strip(),
+        request.raw_part_text.strip(),
+        request.raw_intake_text.strip(),
+    ]
+    joined = " | ".join(p for p in parts if p)
+    if joined:
+        return joined
+    fallback = " | ".join(
+        p
+        for p in [
+            request.supplier_name.strip(),
+            request.part_description.strip(),
+            request.intake_notes.strip(),
+        ]
+        if p
+    )
+    return fallback
+
+
+def verify_approved_mapping_publication(item: LoadedAliasMapping) -> tuple[bool, str | None]:
+    m = item.mapping
+    if m.approval_status != ApprovalStatus.APPROVED.value:
+        return False, "not_approved"
+    if not item.promoted:
+        return False, "unpromoted_mapping"
+    if not (m.approved_by and m.approved_by.strip()):
+        return False, "missing_approver_metadata"
+    if _parse_iso(m.approved_at) is None:
+        return False, "missing_or_invalid_approved_at"
+    if not (m.supplier_evidence_ref and m.supplier_evidence_ref.strip()):
+        return False, "missing_supplier_evidence_ref"
+    if not (m.canonical_supplier_id.strip() and m.canonical_sku.strip()):
+        return False, "incomplete_canonical_target"
+    if not item.artifact_sha256 or not item.artifact_sha256.strip():
+        return False, "missing_artifact_sha256"
+    if m.effective_from and _parse_iso(m.effective_from) is None:
+        return False, "invalid_effective_from"
+    if m.effective_until and _parse_iso(m.effective_until) is None:
+        return False, "invalid_effective_until"
+    return True, None
+
+
+def find_contradictory_mapping_keys(
+    mappings: Iterable[LoadedAliasMapping],
+) -> set[tuple[str, int]]:
+    hashes_by_key: dict[tuple[str, int], set[str]] = defaultdict(set)
+    fingerprints: dict[tuple[str, int], set[tuple[object, ...]]] = defaultdict(set)
+    for item in mappings:
+        m = item.mapping
+        key = (m.mapping_id, m.revision)
+        hashes_by_key[key].add(item.artifact_sha256.strip())
+        fingerprints[key].add(
+            (
+                normalize_phrase(m.source_phrase),
+                tuple(sorted(w.upper() for w in m.warehouse_scope)),
+                m.canonical_supplier_id.strip().upper(),
+                m.canonical_sku.strip().upper(),
+                m.approval_status,
+                m.effective_from,
+                m.effective_until,
+                m.supplier_evidence_ref.strip(),
+            )
+        )
+    return {k for k in hashes_by_key if len(hashes_by_key[k]) > 1 or len(fingerprints[k]) > 1}
+
+
+def effective_governing_mappings(
+    mappings: Iterable[LoadedAliasMapping],
+    *,
+    evaluated_at: str | None = None,
+) -> dict[str, LoadedAliasMapping]:
+    """Return the highest-numbered effective governing mapping (verified approved or revoked) per mapping_id."""
+    eval_dt = _parse_iso(evaluated_at) or datetime.now(timezone.utc)
+    mlist = list(mappings)
+    contradictory = find_contradictory_mapping_keys(mlist)
+    governing: dict[str, LoadedAliasMapping] = {}
+    for item in mlist:
+        m = item.mapping
+        if (m.mapping_id, m.revision) in contradictory:
+            continue
+        eff_from = _parse_iso(m.effective_from)
+        if eff_from is not None and eval_dt < eff_from:
+            continue
+        ok, _ = verify_approved_mapping_publication(item)
+        is_revoked = m.approval_status == ApprovalStatus.REVOKED.value
+        if not (ok or is_revoked):
+            continue
+        prev = governing.get(m.mapping_id)
+        if prev is None or m.revision > prev.mapping.revision:
+            governing[m.mapping_id] = item
+    return governing
+
+
+def _extract_part_numbers(text: str) -> set[str]:
+    # Strip known lot/year numbers (2025, 2026, 2027) and RMA/warehouse codes so only part codes remain
+    cleaned = re.sub(r"\b202[0-9]\b", " ", text)
+    cleaned = re.sub(r"\bLOT-[A-Z0-9-]+\b", " ", cleaned, flags=re.I)
+    cleaned = re.sub(r"\bRMA-[A-Z0-9-]+\b", " ", cleaned, flags=re.I)
+    cleaned = re.sub(r"\bWH-[A-Z0-9-]+\b", " ", cleaned, flags=re.I)
+    return set(_PART_NUM_RE.findall(cleaned))
+
+
+def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) -> tuple[bool, str | None, str]:
+    """Deterministic safety guardrails preventing near-match or cross-supplier mapping leakage."""
+    norm_raw = normalize_phrase(raw_text)
+    raw_tokens = set(norm_raw.split())
+    norm_canon_sup = normalize_phrase(mapping.canonical_supplier_name)
+    norm_canon_sku = normalize_phrase(mapping.canonical_sku)
+
+    # 1. Cross-supplier entity collision check (e.g. "NorthBay Industrial Fasteners" vs "NorthBay Precision Components")
+    for word in _SUPPLIER_COLLISION_WORDS:
+        if word in norm_raw and word not in norm_canon_sup:
+            return (
+                False,
+                "cross_supplier_collision",
+                f"Raw intake contains conflicting supplier entity cue '{word}' not belonging to {mapping.canonical_supplier_name}.",
+            )
+
+    # Reject explicit different supplier ID mention (e.g., SUP-NORTHBAY-IND when mapping is SUP-NORTHBAY)
+    explicit_sup_ids = re.findall(r"\bSUP-[A-Z0-9-]+\b", raw_text.upper())
+    for sid in explicit_sup_ids:
+        if sid != mapping.canonical_supplier_id.strip().upper():
+            return (
+                False,
+                "cross_supplier_collision",
+                f"Raw intake explicitly cites different supplier ID '{sid}' != '{mapping.canonical_supplier_id}'.",
+            )
+
+    # Reject if another known unrelated supplier name appears in raw text
+    allowed_sup_cues = {
+        normalize_phrase(c)
+        for c in [
+            mapping.canonical_supplier_name,
+            mapping.canonical_supplier_id,
+            *mapping.supplier_aliases,
+        ]
+        if c and c.strip()
+    }
+    first_sup_word = (norm_canon_sup.split() or [""])[0]
+    if first_sup_word:
+        allowed_sup_cues.add(first_sup_word)
+    for known in _KNOWN_SUPPLIER_TOKENS:
+        if known in norm_raw:
+            if not any(known in cue or cue in known for cue in allowed_sup_cues if len(cue) >= 2):
+                return (
+                    False,
+                    "cross_supplier_collision",
+                    f"Raw intake names unrelated supplier '{known}' (expected {mapping.canonical_supplier_name}).",
+                )
+
+    # Require at least one consistent supplier cue so unknown suppliers cannot hijack a mapping
+    has_supplier_cue = False
+    for cue in allowed_sup_cues:
+        if not cue:
+            continue
+        if " " in cue:
+            if cue in norm_raw:
+                has_supplier_cue = True
+                break
+        else:
+            if cue in raw_tokens or (len(cue) >= 5 and cue in norm_raw):
+                has_supplier_cue = True
+                break
+    if not has_supplier_cue:
+        return (
+            False,
+            "missing_supplier_cue",
+            f"Raw intake has no supplier cue matching {mapping.canonical_supplier_name} ({mapping.canonical_supplier_id}).",
+        )
+
+    # 2. Part-number digit mismatch check (e.g., 4403 vs 4402, 8812 vs 8810)
+    canon_nums = _extract_part_numbers(mapping.canonical_sku)
+    raw_nums = _extract_part_numbers(raw_text)
+    if canon_nums and raw_nums and not (canon_nums & raw_nums):
+        return (
+            False,
+            "part_number_mismatch",
+            f"Raw intake part number(s) {sorted(raw_nums)} contradict canonical SKU {mapping.canonical_sku} ({sorted(canon_nums)}).",
+        )
+    if canon_nums and not raw_nums:
+        return (
+            False,
+            "missing_part_number",
+            f"Raw intake lacks part number matching {mapping.canonical_sku} ({sorted(canon_nums)}).",
+        )
+
+    # 3. Forbidden / near-match physical variant qualifiers (e.g. open vs sealed, stainless vs brass)
+    for bad in mapping.forbidden_qualifiers:
+        nbad = normalize_phrase(bad)
+        if not nbad:
+            continue
+        if (" " in nbad and nbad in norm_raw) or (nbad in raw_tokens):
+            return (
+                False,
+                "near_match_qualifier_conflict",
+                f"Raw intake contains conflicting part variant qualifier '{bad}' forbidden by {mapping.mapping_id} ({mapping.canonical_sku}).",
+            )
+
+    # 4. Required disambiguator qualifiers (e.g. must mention sealed/nitrile/lip for BRG-4402-SEAL, not bare "4402 bearing")
+    if mapping.required_qualifiers:
+        matched_req = False
+        for req_q in mapping.required_qualifiers:
+            nreq = normalize_phrase(req_q)
+            if not nreq:
+                continue
+            if (" " in nreq and nreq in norm_raw) or (nreq in raw_tokens) or (len(nreq) >= 4 and nreq in norm_raw):
+                matched_req = True
+                break
+        if not matched_req:
+            return (
+                False,
+                "ambiguous_missing_qualifier",
+                f"Raw intake lacks required part disambiguator from {mapping.required_qualifiers} for {mapping.canonical_sku}.",
+            )
+
+    # 5. If raw text already contains a full explicit different SKU token, reject
+    explicit_skus = re.findall(r"\b[A-Z]{2,5}-\d{3,5}-[A-Z0-9]{2,10}\b", raw_text.upper())
+    for esku in explicit_skus:
+        if esku != mapping.canonical_sku.strip().upper():
+            return (
+                False,
+                "near_match_sku_explicit",
+                f"Raw intake explicitly cites different SKU '{esku}' != '{mapping.canonical_sku}'.",
+            )
+
+    return True, None, "Passed supplier, part-number, and qualifier safety checks."
+
+
+def resolve_intake_learning(
+    request: ReturnRequest,
+    loaded_mappings: list[LoadedAliasMapping],
+    *,
+    evaluated_at: str,
+    mode: str = "meko_semantic",  # "meko_semantic" | "exact_normalized" | "disabled"
+    min_meko_score: float = MEKO_LEARNING_MIN_SCORE,
+) -> tuple[ReturnRequest, LearningResolutionResult]:
+    """Interpret an unresolved messy ReturnRequest using governed mappings.
+
+    Never authorizes a return waiver: only resolves (supplier_id, sku) so the
+    downstream deterministic policy engine can evaluate exact exception eligibility.
+    """
+    # Already canonical -> pass straight through unchanged
+    if request.supplier_id.strip() and request.sku.strip():
+        return request, LearningResolutionResult(
+            mode="already_canonical",
+            resolved=True,
+            reason_code="already_canonical_identifiers",
+            summary="Intake already carried canonical supplier_id and sku; no alias learning needed.",
+            raw_phrase=_raw_intake_phrase(request),
+            resolved_supplier_id=request.supplier_id,
+            resolved_supplier_name=request.supplier_name,
+            resolved_sku=request.sku,
+            resolved_part_description=request.part_description,
+        )
+
+    raw_phrase = _raw_intake_phrase(request)
+    if mode == "disabled":
+        return request, LearningResolutionResult(
+            mode="learning_disabled",
+            resolved=False,
+            reason_code="unresolved_intake_learning_disabled",
+            summary=(
+                "Intake is missing canonical supplier_id or sku and learned alias mappings are disabled; "
+                "holding for human review."
+            ),
+            raw_phrase=raw_phrase,
+        )
+
+    eval_dt = _parse_iso(evaluated_at) or datetime.now(timezone.utc)
+    contradictory = find_contradictory_mapping_keys(loaded_mappings)
+    governing = effective_governing_mappings(loaded_mappings, evaluated_at=evaluated_at)
+    norm_raw = normalize_phrase(raw_phrase)
+    req_wh = request.warehouse_code.strip().upper()
+
+    ordered = sorted(
+        loaded_mappings,
+        key=lambda x: (
+            -(x.meko_search_score if x.meko_search_score is not None else -1.0),
+            x.mapping.mapping_id,
+            -x.mapping.revision,
+            x.artifact_sha256,
+        ),
+    )
+
+    candidates: list[MappingCandidateEvaluation] = []
+    qualified_active: list[LoadedAliasMapping] = []
+    blocked_trust_failures: list[tuple[LoadedAliasMapping, str, str]] = []
+
+    def _raw_targets_mapping(item: LoadedAliasMapping) -> bool:
+        m = item.mapping
+        if mode == "exact_normalized":
+            exact_targets = {
+                normalize_phrase(m.source_phrase),
+                normalize_phrase(f"{m.canonical_supplier_name} {m.canonical_part_description}"),
+                normalize_phrase(f"{m.canonical_supplier_id} {m.canonical_sku}"),
+            }
+            return norm_raw in exact_targets or normalize_phrase(request.raw_part_text) == normalize_phrase(m.source_phrase)
+        # Semantic mode: either Meko reranker scored it >= min_meko_score OR exact normalized phrase matches
+        score_ok = item.meko_search_score is not None and item.meko_search_score >= min_meko_score
+        exact_ok = norm_raw == normalize_phrase(m.source_phrase)
+        if not (score_ok or exact_ok):
+            return False
+        safe_ok, _, _ = _check_semantic_safety_guards(raw_phrase, m)
+        return safe_ok
+
+    for item in ordered:
+        m = item.mapping
+        key = (m.mapping_id, m.revision)
+        gov = governing.get(m.mapping_id)
+        wh_scopes = [w.strip().upper() for w in m.warehouse_scope]
+        wh_ok = "*" in wh_scopes or req_wh in wh_scopes
+
+        # A. Contradictory duplicate mapping
+        if key in contradictory:
+            if wh_ok and _raw_targets_mapping(item):
+                blocked_trust_failures.append((item, "contradictory_duplicate_mapping", f"Contradictory duplicate artifacts for {m.mapping_id} v{m.revision}."))
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="contradictory_duplicate_mapping",
+                    rejection_detail=f"Contradictory duplicate artifacts for {m.mapping_id} v{m.revision}; holding fail-closed.",
+                )
+            )
+            continue
+
+        # B. Pre-effective mapping
+        eff_from = _parse_iso(m.effective_from)
+        if eff_from is not None and eval_dt < eff_from:
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="not_yet_effective",
+                    rejection_detail=f"{m.mapping_id} v{m.revision} is not effective until {m.effective_from}.",
+                )
+            )
+            continue
+
+        # C. Effective revocation
+        if m.approval_status == ApprovalStatus.REVOKED.value:
+            if wh_ok and _raw_targets_mapping(item):
+                blocked_trust_failures.append((item, "mapping_revoked", f"{m.mapping_id} v{m.revision} was revoked; older mappings retired without fallback."))
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="mapping_revoked",
+                    rejection_detail=f"{m.mapping_id} v{m.revision} was revoked effective {m.effective_from}; cannot apply.",
+                )
+            )
+            continue
+
+        # D. Draft / unapproved mapping
+        if m.approval_status != ApprovalStatus.APPROVED.value:
+            if wh_ok and _raw_targets_mapping(item):
+                blocked_trust_failures.append((item, "unapproved_mapping_pending", f"{m.mapping_id} v{m.revision} is unapproved ({m.approval_status})."))
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="unapproved_mapping_pending",
+                    rejection_detail=f"{m.mapping_id} v{m.revision} has status='{m.approval_status}' (not operator-approved).",
+                )
+            )
+            continue
+
+        # E. Verified promotion & publication check
+        pub_ok, pub_err = verify_approved_mapping_publication(item)
+        if not pub_ok:
+            if wh_ok and _raw_targets_mapping(item):
+                blocked_trust_failures.append((item, "incomplete_mapping_publication", f"{m.mapping_id} v{m.revision} failed trust check ({pub_err})."))
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code=pub_err or "incomplete_mapping_publication",
+                    rejection_detail=f"{m.mapping_id} v{m.revision} failed publication trust check ({pub_err}).",
+                )
+            )
+            continue
+
+        # F. Superseded by higher effective revision (approved or revoked)
+        if gov is not None and m.revision < gov.mapping.revision:
+            rej = "superseded_by_revocation" if gov.mapping.approval_status == ApprovalStatus.REVOKED.value else "superseded_mapping"
+            if rej == "superseded_by_revocation" and wh_ok and _raw_targets_mapping(item):
+                blocked_trust_failures.append((gov, "mapping_revoked", f"{m.mapping_id} v{m.revision} was retired by revocation v{gov.mapping.revision}."))
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code=rej,
+                    rejection_detail=f"{m.mapping_id} v{m.revision} is superseded by v{gov.mapping.revision}.",
+                )
+            )
+            continue
+
+        # G. Warehouse scope check
+        if not wh_ok:
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="warehouse_out_of_scope",
+                    rejection_detail=f"Warehouse '{request.warehouse_code}' not in {m.mapping_id} scope {m.warehouse_scope}.",
+                )
+            )
+            continue
+
+        # H. Expiry check
+        eff_until = _parse_iso(m.effective_until)
+        if eff_until is not None and eval_dt > eff_until:
+            if _raw_targets_mapping(item):
+                blocked_trust_failures.append((item, "mapping_expired", f"{m.mapping_id} v{m.revision} expired on {m.effective_until}."))
+            candidates.append(
+                MappingCandidateEvaluation(
+                    mapping_id=m.mapping_id,
+                    revision=m.revision,
+                    source_phrase=m.source_phrase,
+                    warehouse_scope=m.warehouse_scope,
+                    canonical_supplier_id=m.canonical_supplier_id,
+                    canonical_sku=m.canonical_sku,
+                    approval_status=m.approval_status,
+                    promoted=item.promoted,
+                    supplier_evidence_ref=m.supplier_evidence_ref,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="mapping_expired",
+                    rejection_detail=f"{m.mapping_id} v{m.revision} expired on {m.effective_until}.",
+                )
+            )
+            continue
+
+        # I. Match check (Arm A exact normalized vs Arm C Meko semantic + safety guards)
+        if mode == "exact_normalized":
+            exact_targets = {
+                normalize_phrase(m.source_phrase),
+                normalize_phrase(f"{m.canonical_supplier_name} {m.canonical_part_description}"),
+                normalize_phrase(f"{m.canonical_supplier_id} {m.canonical_sku}"),
+            }
+            is_exact = (
+                norm_raw in exact_targets
+                or normalize_phrase(request.raw_part_text) == normalize_phrase(m.source_phrase)
+                or normalize_phrase(f"{request.raw_supplier_text} {request.raw_part_text}") in exact_targets
+            )
+            if not is_exact:
+                candidates.append(
+                    MappingCandidateEvaluation(
+                        mapping_id=m.mapping_id,
+                        revision=m.revision,
+                        source_phrase=m.source_phrase,
+                        warehouse_scope=m.warehouse_scope,
+                        canonical_supplier_id=m.canonical_supplier_id,
+                        canonical_sku=m.canonical_sku,
+                        approval_status=m.approval_status,
+                        promoted=item.promoted,
+                        supplier_evidence_ref=m.supplier_evidence_ref,
+                        artifact_sha256=item.artifact_sha256,
+                        memory_id=item.memory_id,
+                        meko_search_score=None,
+                        matched=False,
+                        rejection_code="exact_phrase_no_match",
+                        rejection_detail=f"Normalized phrase did not exactly match '{m.source_phrase}'.",
+                    )
+                )
+                continue
+        else:
+            # Arm C: real Meko semantic retrieval + strict deterministic safety guards
+            safe_ok, guard_code, guard_detail = _check_semantic_safety_guards(raw_phrase, m)
+            if not safe_ok:
+                candidates.append(
+                    MappingCandidateEvaluation(
+                        mapping_id=m.mapping_id,
+                        revision=m.revision,
+                        source_phrase=m.source_phrase,
+                        warehouse_scope=m.warehouse_scope,
+                        canonical_supplier_id=m.canonical_supplier_id,
+                        canonical_sku=m.canonical_sku,
+                        approval_status=m.approval_status,
+                        promoted=item.promoted,
+                        supplier_evidence_ref=m.supplier_evidence_ref,
+                        artifact_sha256=item.artifact_sha256,
+                        memory_id=item.memory_id,
+                        meko_search_score=item.meko_search_score,
+                        matched=False,
+                        rejection_code=guard_code,
+                        rejection_detail=guard_detail,
+                    )
+                )
+                continue
+            if item.meko_search_score is None or item.meko_search_score < min_meko_score:
+                candidates.append(
+                    MappingCandidateEvaluation(
+                        mapping_id=m.mapping_id,
+                        revision=m.revision,
+                        source_phrase=m.source_phrase,
+                        warehouse_scope=m.warehouse_scope,
+                        canonical_supplier_id=m.canonical_supplier_id,
+                        canonical_sku=m.canonical_sku,
+                        approval_status=m.approval_status,
+                        promoted=item.promoted,
+                        supplier_evidence_ref=m.supplier_evidence_ref,
+                        artifact_sha256=item.artifact_sha256,
+                        memory_id=item.memory_id,
+                        meko_search_score=item.meko_search_score,
+                        matched=False,
+                        rejection_code="below_meko_relevance_threshold",
+                        rejection_detail=(
+                            f"Meko rerank score {item.meko_search_score} < threshold {min_meko_score}; "
+                            "not promoted as a reliable interpretation."
+                        ),
+                    )
+                )
+                continue
+
+        qualified_active.append(item)
+        candidates.append(
+            MappingCandidateEvaluation(
+                mapping_id=m.mapping_id,
+                revision=m.revision,
+                source_phrase=m.source_phrase,
+                warehouse_scope=m.warehouse_scope,
+                canonical_supplier_id=m.canonical_supplier_id,
+                canonical_sku=m.canonical_sku,
+                approval_status=m.approval_status,
+                promoted=item.promoted,
+                supplier_evidence_ref=m.supplier_evidence_ref,
+                artifact_sha256=item.artifact_sha256,
+                memory_id=item.memory_id,
+                meko_search_score=item.meko_search_score,
+                matched=True,
+                rejection_code=None,
+                rejection_detail=(
+                    f"MATCHED governed mapping {m.mapping_id} v{m.revision} -> "
+                    f"{m.canonical_supplier_id} / {m.canonical_sku} (evidence {m.supplier_evidence_ref}, "
+                    f"approved by {m.approved_by})."
+                ),
+            )
+        )
+
+    # Fail-closed checks: blocked trust failures (revoked/expired/unapproved/contradictory) or conflicting targets
+    if blocked_trust_failures:
+        bad_item, bad_code, bad_detail = blocked_trust_failures[0]
+        return request, LearningResolutionResult(
+            mode="unresolved_hold",
+            resolved=False,
+            reason_code=bad_code,
+            summary=f"Learned mapping {bad_item.mapping.mapping_id} blocked ({bad_detail}); holding fail-closed for human review.",
+            raw_phrase=raw_phrase,
+            candidates=candidates,
+        )
+
+    distinct_targets = {
+        (q.mapping.canonical_supplier_id.strip().upper(), q.mapping.canonical_sku.strip().upper())
+        for q in qualified_active
+    }
+    if len(distinct_targets) > 1:
+        ids = [f"{q.mapping.mapping_id}->{q.mapping.canonical_supplier_id}/{q.mapping.canonical_sku}" for q in qualified_active]
+        return request, LearningResolutionResult(
+            mode="unresolved_hold",
+            resolved=False,
+            reason_code="conflicting_learned_mappings",
+            summary=f"Conflicting approved mappings matched ({', '.join(ids)}); holding fail-closed for human review.",
+            raw_phrase=raw_phrase,
+            candidates=candidates,
+        )
+
+    if len(distinct_targets) == 1:
+        win = qualified_active[0]
+        m = win.mapping
+        interpreted = ReturnRequest(
+            decision_id=request.decision_id,
+            request_id=request.request_id,
+            warehouse_code=request.warehouse_code,
+            supplier_id=m.canonical_supplier_id,
+            supplier_name=m.canonical_supplier_name or request.supplier_name,
+            sku=m.canonical_sku,
+            part_description=m.canonical_part_description or request.part_description,
+            lot_code=request.lot_code,
+            quantity=request.quantity,
+            unit_cost_usd=request.unit_cost_usd,
+            days_since_delivery=request.days_since_delivery,
+            intake_notes=request.intake_notes,
+            requested_at=request.requested_at,
+            scenario_tag=request.scenario_tag,
+            raw_intake_text=request.raw_intake_text,
+            raw_supplier_text=request.raw_supplier_text,
+            raw_part_text=request.raw_part_text,
+        )
+        res_mode = "exact_lookup_applied" if mode == "exact_normalized" else "meko_learning_applied"
+        return interpreted, LearningResolutionResult(
+            mode=res_mode,
+            resolved=True,
+            reason_code="approved_mapping_interpreted_intake",
+            summary=(
+                f"Interpreted raw intake via {m.mapping_id} v{m.revision} (evidence={m.supplier_evidence_ref}, "
+                f"approved_by={m.approved_by}, meko_score={win.meko_search_score}) -> "
+                f"{m.canonical_supplier_id} / {m.canonical_sku}; handed off to typed policy engine."
+            ),
+            raw_phrase=raw_phrase,
+            resolved_supplier_id=m.canonical_supplier_id,
+            resolved_supplier_name=m.canonical_supplier_name,
+            resolved_sku=m.canonical_sku,
+            resolved_part_description=m.canonical_part_description,
+            applied_mapping_id=m.mapping_id,
+            applied_mapping_revision=m.revision,
+            applied_artifact_sha256=win.artifact_sha256,
+            applied_memory_id=win.memory_id,
+            applied_approved_by=m.approved_by,
+            applied_supplier_evidence_ref=m.supplier_evidence_ref,
+            applied_meko_score=win.meko_search_score,
+            candidates=candidates,
+        )
+
+    # No active mapping matched: pick most informative rejection code for audit clarity
+    priority = [
+        "cross_supplier_collision",
+        "near_match_qualifier_conflict",
+        "near_match_sku_explicit",
+        "part_number_mismatch",
+        "ambiguous_missing_qualifier",
+        "warehouse_out_of_scope",
+        "missing_supplier_cue",
+        "below_meko_relevance_threshold",
+        "exact_phrase_no_match",
+    ]
+    reason_code = "unresolved_intake_no_approved_mapping"
+    summary = (
+        f"Unresolved intake wording ('{raw_phrase[:120]}') did not match any active governed mapping; "
+        "holding for human review."
+    )
+    for code in priority:
+        hit = next((c for c in candidates if c.rejection_code == code), None)
+        if hit is not None:
+            reason_code = code
+            summary = f"{hit.rejection_detail} Holding unresolved intake for human review."
+            break
+
+    return request, LearningResolutionResult(
+        mode="unresolved_hold",
+        resolved=False,
+        reason_code=reason_code,
+        summary=summary,
+        raw_phrase=raw_phrase,
+        candidates=candidates,
+    )
