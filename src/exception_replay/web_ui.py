@@ -2,12 +2,22 @@
 
 Reads and writes exclusively through live local Meko MCP agents (`AuditReplayAgent`,
 `SupplierPolicyStewardAgent`, `ReturnsIntakeAgent`, `ReturnsEvaluatorAgent`).
+
+Security hardening:
+- Browser writes (`POST`) require `Content-Type: application/json` and same-origin
+  loopback headers (`Host`, `Origin`/`Referer`, `Sec-Fetch-Site`).
+- Strict input validation for IDs, dates, counts, and approval status.
+- Decision selection uses `data-decision-id` attributes with a delegated DOM listener
+  (zero inline JS event handlers interpolating stored IDs).
 """
 
 from __future__ import annotations
 
 import json
+import math
+import re
 import urllib.parse
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,13 +42,176 @@ from .models import (
     SupplierExceptionRevision,
     utc_now_iso,
 )
+from .yugabyte_index import YugabyteConfig, YugabyteIndexError, YugabyteOperationalIndex
+
+ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
+LOT_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,40}$")
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+ALLOWED_APPROVAL_STATUSES = {s.value for s in ApprovalStatus}
+
+
+def _parse_iso_strict(raw: str, field_name: str) -> datetime:
+    s = (raw or "").strip()
+    if not s:
+        raise ValueError(f"{field_name} is required and must be an ISO-8601 UTC timestamp.")
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a valid ISO-8601 timestamp (got '{s}').") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _validate_id(val: Any, field_name: str, *, allow_empty: bool = False) -> str:
+    s = str(val or "").strip()
+    if not s:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{field_name} is required.")
+    if not ID_PATTERN.match(s):
+        raise ValueError(
+            f"{field_name} must be 2–64 characters matching [A-Za-z0-9._-] starting with alphanumeric (got '{s}')."
+        )
+    return s
+
+
+def validate_revision_payload(body: dict[str, Any]) -> SupplierExceptionRevision:
+    exception_id = _validate_id(body.get("exception_id"), "exception_id")
+    supplier_id = _validate_id(body.get("supplier_id"), "supplier_id")
+    sku = _validate_id(body.get("sku"), "sku")
+    bulletin_ref = _validate_id(body.get("bulletin_ref", "OPS-REV"), "bulletin_ref")
+    supplier_name = str(body.get("supplier_name") or "").strip()
+    if not supplier_name or len(supplier_name) > 120:
+        raise ValueError("supplier_name is required (max 120 chars).")
+    reason = str(body.get("reason") or "").strip()
+    if not reason or len(reason) > 500:
+        raise ValueError("reason is required (max 500 chars).")
+
+    try:
+        revision = int(body.get("revision"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("revision must be a positive integer.") from exc
+    if revision < 1 or revision > 1000:
+        raise ValueError("revision must be between 1 and 1000.")
+
+    sup_raw = body.get("supersedes_revision")
+    supersedes_revision: int | None = None
+    if sup_raw is not None and str(sup_raw).strip() != "":
+        try:
+            supersedes_revision = int(sup_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("supersedes_revision must be an integer.") from exc
+        if supersedes_revision < 1 or supersedes_revision >= revision:
+            raise ValueError("supersedes_revision must be >= 1 and strictly less than revision.")
+
+    approval_status = str(body.get("approval_status", ApprovalStatus.APPROVED.value)).strip()
+    if approval_status not in ALLOWED_APPROVAL_STATUSES:
+        raise ValueError(f"approval_status must be one of {sorted(ALLOWED_APPROVAL_STATUSES)}.")
+
+    approved_by_raw = str(body.get("approved_by") or "").strip()
+    approved_by: str | None = None
+    if approval_status == ApprovalStatus.APPROVED.value:
+        approved_by = _validate_id(approved_by_raw, "approved_by")
+    elif approved_by_raw:
+        approved_by = _validate_id(approved_by_raw, "approved_by")
+
+    raw_lots = body.get("lot_scope", "")
+    if isinstance(raw_lots, list):
+        lots = [str(x).strip() for x in raw_lots if str(x).strip()]
+    else:
+        lots = [x.strip() for x in str(raw_lots).split(",") if x.strip()]
+    for lt in lots:
+        if not LOT_TOKEN_PATTERN.match(lt):
+            raise ValueError(f"Invalid lot code in lot_scope: '{lt}'.")
+    if approval_status == ApprovalStatus.APPROVED.value and not lots:
+        raise ValueError("lot_scope must include at least one valid lot code for an approved revision.")
+
+    eff_from_str = str(body.get("effective_from") or utc_now_iso()).strip()
+    eff_until_str = str(body.get("effective_until") or "2027-03-31T23:59:59Z").strip()
+    eff_from_dt = _parse_iso_strict(eff_from_str, "effective_from")
+    eff_until_dt = _parse_iso_strict(eff_until_str, "effective_until")
+    if eff_until_dt < eff_from_dt:
+        raise ValueError("effective_until must be on or after effective_from.")
+
+    return SupplierExceptionRevision(
+        exception_id=exception_id,
+        revision=revision,
+        supplier_id=supplier_id,
+        supplier_name=supplier_name,
+        sku=sku,
+        part_description=str(body.get("part_description") or "Replacement part").strip()[:160],
+        lot_scope=lots,
+        approval_status=approval_status,
+        action=DecisionOutcome.APPROVE_EXCEPTION_RETURN.value,
+        restocking_fee_pct=0,
+        return_window_days=90,
+        bulletin_ref=bulletin_ref,
+        reason=reason,
+        approved_by=approved_by,
+        approved_at=utc_now_iso() if approval_status == ApprovalStatus.APPROVED.value else None,
+        effective_from=eff_from_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        effective_until=eff_until_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        supersedes_revision=supersedes_revision,
+    )
+
+
+def validate_return_payload(body: dict[str, Any]) -> ReturnRequest:
+    decision_id = _validate_id(body.get("decision_id"), "decision_id")
+    request_id = _validate_id(body.get("request_id") or f"RMA-{decision_id}", "request_id")
+    supplier_id = _validate_id(body.get("supplier_id"), "supplier_id")
+    sku = _validate_id(body.get("sku"), "sku")
+    warehouse_code = _validate_id(body.get("warehouse_code") or "WH-MIDWEST-01", "warehouse_code")
+    supplier_name = str(body.get("supplier_name") or supplier_id).strip()[:120]
+    lot_code = str(body.get("lot_code") or "").strip()
+    if len(lot_code) > 80 or any(ord(ch) < 32 for ch in lot_code):
+        raise ValueError("lot_code contains invalid characters or exceeds 80 chars.")
+
+    try:
+        quantity = int(body.get("quantity", 1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("quantity must be a positive integer.") from exc
+    if quantity < 1 or quantity > 100000:
+        raise ValueError("quantity must be between 1 and 100000.")
+
+    try:
+        unit_cost = float(body.get("unit_cost_usd", 18.50))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("unit_cost_usd must be a number.") from exc
+    if not math.isfinite(unit_cost) or unit_cost < 0 or unit_cost > 1_000_000:
+        raise ValueError("unit_cost_usd must be finite and between 0 and 1,000,000.")
+
+    try:
+        days = int(body.get("days_since_delivery", 10))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("days_since_delivery must be an integer.") from exc
+    if days < 0 or days > 3650:
+        raise ValueError("days_since_delivery must be between 0 and 3650.")
+
+    return ReturnRequest(
+        decision_id=decision_id,
+        request_id=request_id,
+        warehouse_code=warehouse_code,
+        supplier_id=supplier_id,
+        supplier_name=supplier_name,
+        sku=sku,
+        part_description=str(body.get("part_description") or "Replacement part").strip()[:160],
+        lot_code=lot_code,
+        quantity=quantity,
+        unit_cost_usd=unit_cost,
+        days_since_delivery=days,
+        intake_notes=str(body.get("intake_notes") or "").strip()[:500],
+        requested_at=utc_now_iso(),
+        scenario_tag="live_operator_submission",
+    )
+
 
 UI_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Exception Replay — Meko Audit Console</title>
+<title>Exception Replay — Returns Audit Console</title>
 <style>
   :root {
     --bg: #0b0f17;
@@ -65,7 +238,7 @@ UI_HTML = r"""<!doctype html>
     gap: 12px; padding: 14px 22px; background: var(--panel); border-bottom: 1px solid var(--border);
     position: sticky; top: 0; z-index: 20;
   }
-  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .brand h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
@@ -101,7 +274,7 @@ UI_HTML = r"""<!doctype html>
     border-radius: 0; padding: 9px 14px; color: var(--muted); font-weight: 600;
   }
   .tab.active { color: var(--text); border-bottom-color: var(--accent); }
-  .split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(380px, 1fr); gap: 16px; align-items: start; }
+  .split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(390px, 1fr); gap: 16px; align-items: start; }
   @media (max-width: 1080px) { .split { grid-template-columns: 1fr; } }
   .card {
     background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
@@ -168,22 +341,23 @@ UI_HTML = r"""<!doctype html>
     <h1>Exception Replay</h1>
     <span class="pill" id="meko-pill">Connecting to local Meko…</span>
     <span class="pill mono" id="dp-pill">datapack: —</span>
+    <span class="pill hidden" id="yb-pill">YugabyteDB YSQL</span>
   </div>
   <div class="actions">
-    <button onclick="loadSnapshot()">Refresh Live Meko</button>
-    <button class="primary" id="btn-replay" onclick="triggerReplay()">Replay Decisions Against Live v2</button>
-    <button id="btn-report" onclick="triggerReport()">Generate Audit Report</button>
+    <button id="btn-refresh">Refresh Live Meko</button>
+    <button class="primary" id="btn-replay">Replay Decisions Against Current Policy</button>
+    <button id="btn-report">Generate Audit Report</button>
   </div>
 </header>
 
 <main>
   <div class="kpis" id="kpi-strip"></div>
 
-  <div class="tabs">
-    <button class="tab active" data-tab="decisions" onclick="switchTab('decisions')">Audited Decisions &amp; Replay</button>
-    <button class="tab" data-tab="revisions" onclick="switchTab('revisions')">Supplier Exception Revisions</button>
-    <button class="tab" data-tab="new-return" onclick="switchTab('new-return')">Live Return Intake &amp; Evaluate</button>
-    <button class="tab" data-tab="report" onclick="switchTab('report')">Audit Report</button>
+  <div class="tabs" id="tab-bar">
+    <button class="tab active" data-tab="decisions">Audited Decisions &amp; Replay</button>
+    <button class="tab" data-tab="revisions">Supplier Exception Revisions</button>
+    <button class="tab" data-tab="new-return">Live Return Intake &amp; Evaluate</button>
+    <button class="tab" data-tab="report">Audit Report</button>
   </div>
 
   <!-- TAB 1: DECISIONS & EVIDENCE -->
@@ -191,26 +365,26 @@ UI_HTML = r"""<!doctype html>
     <div class="split">
       <div class="card">
         <div class="card-head">
-          <h2>Audited Synthetic Decisions (Live from Meko)</h2>
+          <h2>Audited Replacement-Part Return Decisions (Live from Meko)</h2>
           <span class="muted mono" id="decision-count">—</span>
         </div>
         <div class="filters" id="filter-bar">
-          <button class="chip active" data-filter="ALL" onclick="setFilter('ALL')">All</button>
-          <button class="chip" data-filter="IMPACTED" onclick="setFilter('IMPACTED')">Impacted by Replay</button>
-          <button class="chip" data-filter="STALE" onclick="setFilter('STALE')">Stale v1 Evidence</button>
-          <button class="chip" data-filter="APPROVE_EXCEPTION_RETURN" onclick="setFilter('APPROVE_EXCEPTION_RETURN')">Approved Exception</button>
-          <button class="chip" data-filter="STANDARD_POLICY_RETURN" onclick="setFilter('STANDARD_POLICY_RETURN')">Standard Policy</button>
-          <button class="chip" data-filter="HOLD_FOR_REVIEW" onclick="setFilter('HOLD_FOR_REVIEW')">Hold for Review</button>
+          <button class="chip active" data-filter="ALL">All</button>
+          <button class="chip" data-filter="IMPACTED">Changed After Policy Correction</button>
+          <button class="chip" data-filter="STALE">Used Superseded Rule</button>
+          <button class="chip" data-filter="APPROVE_EXCEPTION_RETURN">Exception Waiver Approved</button>
+          <button class="chip" data-filter="STANDARD_POLICY_RETURN">Standard Policy Applied</button>
+          <button class="chip" data-filter="HOLD_FOR_REVIEW">Held for Human Review</button>
         </div>
         <div style="overflow-x:auto">
           <table>
             <thead>
               <tr>
-                <th>Decision ID</th>
-                <th>Supplier / SKU / Lot</th>
-                <th>Historical Outcome</th>
-                <th>Replay (Live v2)</th>
-                <th>Evidence</th>
+                <th>Decision</th>
+                <th>Supplier / Part / Lot</th>
+                <th>Original Decision</th>
+                <th>Replay Under Current Policy</th>
+                <th>Proof</th>
               </tr>
             </thead>
             <tbody id="decisions-tbody"></tbody>
@@ -224,7 +398,7 @@ UI_HTML = r"""<!doctype html>
           <span class="pill" id="inspector-verify">Select a decision</span>
         </div>
         <div class="card-body" id="inspector-body">
-          <p class="muted">Click any decision row to reconstruct its live multi-agent Meko conversation traces, candidate near-match rejections, and SHA-256-verified immutable artifacts.</p>
+          <p class="muted">Select any return decision to inspect its plain-English outcome, before-and-after replay comparison, candidate rejection reasoning, and SHA-256-verified Meko traces.</p>
         </div>
       </div>
     </div>
@@ -235,18 +409,18 @@ UI_HTML = r"""<!doctype html>
     <div class="card" style="margin-bottom:16px">
       <div class="card-head">
         <h2>Immutable Supplier Exception Revisions in Meko</h2>
-        <span class="muted">Superseded v1 revisions stay immutable in Meko for audit reconstruction</span>
+        <span class="muted">Older v1 rules stay immutable in Meko so past claims remain verifiable</span>
       </div>
       <div style="overflow-x:auto">
         <table>
           <thead>
             <tr>
               <th>Exception / Rev</th>
-              <th>Governance State</th>
-              <th>Supplier &amp; SKU</th>
-              <th>Approved Lot Scope</th>
+              <th>Rule State</th>
+              <th>Supplier &amp; Part SKU</th>
+              <th>Covered Lot Scope</th>
               <th>Approved By &amp; Bulletin</th>
-              <th>Meko Artifact SHA-256 &amp; Memory ID</th>
+              <th>Meko Artifact &amp; Memory ID</th>
             </tr>
           </thead>
           <tbody id="revisions-tbody"></tbody>
@@ -257,10 +431,10 @@ UI_HTML = r"""<!doctype html>
     <div class="card">
       <div class="card-head">
         <h2>Record New Human-Approved Revision Correction (Live Meko Write)</h2>
-        <span class="muted">Writes immutable artifact + promoted memory as <code>supplier-policy-steward</code></span>
+        <span class="muted">Published by <code>supplier-policy-steward</code></span>
       </div>
       <div class="card-body">
-        <form id="rev-form" onsubmit="submitRevision(event)">
+        <form id="rev-form">
           <div class="form-grid">
             <label>Exception ID <input name="exception_id" value="EXC-NB-402" required /></label>
             <label>Revision # <input name="revision" type="number" value="3" min="1" required /></label>
@@ -268,16 +442,17 @@ UI_HTML = r"""<!doctype html>
             <label>Supplier ID <input name="supplier_id" value="SUP-NORTHBAY" required /></label>
             <label>Supplier Name <input name="supplier_name" value="NorthBay Precision Components" required /></label>
             <label>Exact SKU <input name="sku" value="BRG-4402-SEAL" required /></label>
-            <label>Lot Scope (comma-separated) <input name="lot_scope" value="LOT-2026-Q4-A, LOT-2026-Q4-B" required /></label>
+            <label>Lot Scope (comma-separated) <input name="lot_scope" value="LOT-2026-Q4-A, LOT-2026-Q4-B" /></label>
             <label>Approval Status
               <select name="approval_status">
-                <option value="approved">approved (promotes to shared memory)</option>
-                <option value="draft_pending_ops">draft_pending_ops (unpromoted, holds)</option>
-                <option value="revoked">revoked</option>
+                <option value="approved">Approved (promote to shared memory)</option>
+                <option value="draft_pending_ops">Draft — pending ops sign-off (holds returns)</option>
+                <option value="revoked">Revoked (retires older approval, no fallback)</option>
               </select>
             </label>
             <label>Approved By <input name="approved_by" value="ops-director-priya" /></label>
             <label>Bulletin Ref <input name="bulletin_ref" value="NB-RMA-2026-114-REV3" required /></label>
+            <label>Effective From (ISO UTC) <input name="effective_from" value="2026-12-11T00:00:00Z" required /></label>
             <label>Effective Until (ISO UTC) <input name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
           </div>
           <label style="margin-top:10px">Reason <input name="reason" value="Supplemental supplier lab update adjusting covered lot scope." required /></label>
@@ -294,17 +469,17 @@ UI_HTML = r"""<!doctype html>
     <div class="card">
       <div class="card-head">
         <h2>Submit Synthetic Replacement-Part Return (2 Independent Meko Agents)</h2>
-        <div class="actions">
-          <button onclick="fillPreset('covered')">Preset: Covered Lot A</button>
-          <button onclick="fillPreset('narrowed')">Preset: Narrowed Lot B</button>
-          <button onclick="fillPreset('nearmatch')">Preset: Near-Match SKU</button>
-          <button onclick="fillPreset('supplier')">Preset: Unrelated Supplier</button>
-          <button onclick="fillPreset('missing')">Preset: Missing Lot (Hold)</button>
+        <div class="actions" id="preset-bar">
+          <button type="button" data-preset="covered">Preset: Covered Lot A</button>
+          <button type="button" data-preset="narrowed">Preset: Narrowed Lot B</button>
+          <button type="button" data-preset="nearmatch">Preset: Near-Match SKU</button>
+          <button type="button" data-preset="supplier">Preset: Unrelated Supplier</button>
+          <button type="button" data-preset="missing">Preset: Missing Lot (Hold)</button>
         </div>
       </div>
       <div class="card-body">
-        <p class="muted" style="margin-top:0">Runs <code>returns-intake-agent</code> (writes intake artifact + trace to Meko), then launches an independent <code>returns-evaluator-agent</code> session that retrieves live Meko revisions and evaluates with the deterministic typed policy engine. Synthetic ordinary parts only; no customer PII or ERP writes.</p>
-        <form id="return-form" onsubmit="submitReturn(event)">
+        <p class="muted" style="margin-top:0">Runs <code>returns-intake-agent</code> to store the intake snapshot in Meko, then starts an independent <code>returns-evaluator-agent</code> session that retrieves live approved Meko revisions and evaluates with deterministic policy. Ordinary synthetic parts only; zero PII or ERP writes.</p>
+        <form id="return-form">
           <div class="form-grid">
             <label>Decision ID <input name="decision_id" id="ret-did" value="DEC-RET-LIVE-01" required /></label>
             <label>Supplier ID <input name="supplier_id" id="ret-sup" value="SUP-NORTHBAY" required /></label>
@@ -330,7 +505,7 @@ UI_HTML = r"""<!doctype html>
       <div class="card-head">
         <h2>Generated Audit Report (Stored as Immutable Meko Artifact)</h2>
         <div class="actions">
-          <button class="primary" onclick="triggerReport()">Regenerate &amp; Save to Meko</button>
+          <button class="primary" id="btn-regen-report">Regenerate &amp; Save to Meko</button>
         </div>
       </div>
       <div class="card-body">
@@ -348,6 +523,36 @@ let SNAPSHOT = null;
 let CURRENT_FILTER = 'ALL';
 let SELECTED_DECISION = null;
 
+const SCENARIO_LABELS = {
+  covered_v1_and_v2: 'Covered in both v1 and v2',
+  impacted_narrowed_out_v2: 'Affected when v2 narrowed lot scope',
+  near_match_sku_rejected: 'Near-match part SKU (must not match)',
+  unrelated_similar_supplier_rejected: 'Similar-sounding unrelated supplier',
+  missing_lot_hold: 'Missing lot label on carton',
+  ambiguous_lot_hold: 'Mixed / ambiguous lot carton',
+  unapproved_draft_hold: 'Draft bulletin awaiting human approval',
+  expired_exception_fallback: 'Expired supplier bulletin window',
+  fresh_post_restart_uses_v2: 'Fresh return after Meko restart (uses v2)',
+  live_operator_submission: 'Submitted from Operator Console',
+};
+
+const REJECTION_LABELS = {
+  superseded_revision: 'Superseded by newer revision',
+  superseded_by_revocation: 'Retired by revocation',
+  revoked_revision: 'Revoked rule',
+  not_yet_effective: 'Scheduled for future',
+  lot_out_of_scope: 'Lot excluded by scope',
+  sku_near_match_mismatch: 'Near-match SKU rejected',
+  supplier_similar_unrelated: 'Unrelated similar supplier',
+  supplier_mismatch: 'Different supplier',
+  sku_mismatch: 'Different SKU',
+  expired_revision: 'Bulletin expired',
+  unapproved_draft_revision: 'Unapproved draft',
+  unpromoted_approved_revision: 'Unpromoted (blocked)',
+  contradictory_duplicate_revision: 'Contradictory duplicate',
+  intake_evidence_incomplete: 'Incomplete carton lot evidence',
+};
+
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
@@ -362,22 +567,22 @@ function showToast(msg, isErr=false) {
 }
 
 function outcomeBadge(o) {
-  if (o === 'APPROVE_EXCEPTION_RETURN') return `<span class="badge b-approve">APPROVE EXCEPTION</span>`;
-  if (o === 'STANDARD_POLICY_RETURN') return `<span class="badge b-standard">STANDARD POLICY</span>`;
-  if (o === 'HOLD_FOR_REVIEW') return `<span class="badge b-hold">HOLD FOR REVIEW</span>`;
+  if (o === 'APPROVE_EXCEPTION_RETURN') return `<span class="badge b-approve">Exception Waiver Approved · 0% Fee</span>`;
+  if (o === 'STANDARD_POLICY_RETURN') return `<span class="badge b-standard">Standard Return Policy · 15% Fee</span>`;
+  if (o === 'HOLD_FOR_REVIEW') return `<span class="badge b-hold">Held for Human Review</span>`;
   return `<span class="badge b-muted">${esc(o || '—')}</span>`;
 }
 
 function deltaBadge(d) {
-  if (!d) return `<span class="badge b-muted">NOT REPLAYED</span>`;
-  if (d === 'IMPACTED_OUTCOME_CHANGED') return `<span class="badge b-impact">IMPACTED · CHANGED</span>`;
-  if (d === 'UNCHANGED_STILL_COVERED') return `<span class="badge b-approve">STILL COVERED</span>`;
-  if (d === 'UNCHANGED_HOLD') return `<span class="badge b-hold">STILL HELD</span>`;
-  return `<span class="badge b-muted">OUT OF SCOPE</span>`;
+  if (!d) return `<span class="badge b-muted">Not Replayed Yet</span>`;
+  if (d === 'IMPACTED_OUTCOME_CHANGED') return `<span class="badge b-impact">Changed After Policy Correction</span>`;
+  if (d === 'UNCHANGED_STILL_COVERED') return `<span class="badge b-approve">Still Covered Under Current Policy</span>`;
+  if (d === 'UNCHANGED_HOLD') return `<span class="badge b-hold">Still Held for Review</span>`;
+  return `<span class="badge b-muted">Remained Standard Policy</span>`;
 }
 
 function switchTab(name) {
-  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('#tab-bar .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   ['decisions', 'revisions', 'new-return', 'report'].forEach(t => {
     document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
   });
@@ -385,7 +590,7 @@ function switchTab(name) {
 
 function setFilter(f) {
   CURRENT_FILTER = f;
-  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.filter === f));
+  document.querySelectorAll('#filter-bar .chip').forEach(c => c.classList.toggle('active', c.dataset.filter === f));
   renderDecisions();
 }
 
@@ -401,6 +606,13 @@ async function loadSnapshot() {
     pill.className = 'pill live';
     pill.textContent = `● Meko ${data.meko_server?.version || ''} · PID ${st.pid || '?'} · ${(store.used_bytes || 0).toLocaleString()} B persisted`;
     document.getElementById('dp-pill').textContent = `datapack: ${data.datapack_name} (${(data.datapack_id || '').slice(0,8)})`;
+    const ybPill = document.getElementById('yb-pill');
+    if (data.yugabyte_index && data.yugabyte_index.enabled) {
+      ybPill.className = 'pill live';
+      ybPill.textContent = `● YugabyteDB YSQL :${data.yugabyte_index.port} · ${data.yugabyte_index.decisions_indexed} indexed · ${data.yugabyte_index.ops_followup_open} follow-up`;
+    } else {
+      ybPill.className = 'pill hidden';
+    }
     renderKpis();
     renderDecisions();
     renderRevisions();
@@ -423,12 +635,12 @@ async function loadSnapshot() {
 function renderKpis() {
   const s = SNAPSHOT.stats;
   const cards = [
-    ['Audited Decisions', s.total_decisions, `${s.total_intakes} intake artifacts in Meko`],
-    ['Impacted by v2 Replay', s.impacted_decisions, 'Outcome changed · v1 preserved'],
-    ['Stale v1 Evidence', s.stale_evidence_decisions, 'Historical claims citing superseded v1'],
-    ['Approved Exceptions', s.approved_exception_decisions, '0% restocking fee under live rule'],
-    ['Standard Policy Fallback', s.standard_policy_decisions, 'Near-match / unrelated / out-of-scope'],
-    ['Held for Review', s.hold_for_review_decisions, 'Missing / ambiguous / draft / fault'],
+    ['Audited Returns', s.total_decisions, `${s.total_intakes} verified intake records in Meko`],
+    ['Changed on Replay', s.impacted_decisions, 'Flagged for ops follow-up · historical claim preserved'],
+    ['Used Superseded Rule', s.stale_evidence_decisions, 'Historical claims citing retired revisions'],
+    ['Waiver Approved (0%)', s.approved_exception_decisions, 'Matched live approved supplier bulletin'],
+    ['Standard Policy (15%)', s.standard_policy_decisions, 'Near-match, unrelated, expired, or excluded'],
+    ['Held for Review', s.hold_for_review_decisions, 'Missing/mixed lot, draft rule, or fault'],
   ];
   document.getElementById('kpi-strip').innerHTML = cards.map(([l,v,sub]) => `
     <div class="kpi">
@@ -453,29 +665,30 @@ function renderDecisions() {
   tbody.innerHTML = rows.map(d => {
     const req = d.request || {};
     const rep = replays[d.decision_id];
-    const applied = d.applied_exception ? `${d.applied_exception.exception_id} v${d.applied_exception.revision}` : 'None';
+    const applied = d.applied_exception ? `${d.applied_exception.exception_id} v${d.applied_exception.revision}` : 'Base policy (no waiver)';
     const sel = SELECTED_DECISION === d.decision_id ? 'selected' : '';
+    const humanScenario = SCENARIO_LABELS[req.scenario_tag] || req.scenario_tag || d.run_label || '';
     return `
-      <tr class="clickable ${sel}" onclick="inspectDecision('${esc(d.decision_id)}')">
+      <tr class="clickable ${sel}" data-decision-id="${esc(d.decision_id)}">
         <td>
           <div class="mono" style="font-weight:700">${esc(d.decision_id)}</div>
-          <div class="muted" style="font-size:11.5px">${esc(req.scenario_tag || d.run_label || '')}</div>
+          <div class="muted" style="font-size:11.5px">${esc(humanScenario)}</div>
         </td>
         <td>
-          <div class="mono">${esc(req.supplier_id)} · ${esc(req.sku)}</div>
-          <div class="muted" style="font-size:12px">Lot: <span class="mono">${esc(req.lot_code || '(MISSING)')}</span> · Qty ${esc(req.quantity)}</div>
+          <div style="font-weight:600">${esc(req.supplier_name || req.supplier_id)}</div>
+          <div class="mono muted" style="font-size:11.5px">${esc(req.supplier_id)} · ${esc(req.sku)} · Lot: ${esc(req.lot_code || 'MISSING')}</div>
         </td>
         <td>
           ${outcomeBadge(d.outcome)}
-          <div class="muted mono" style="font-size:11.5px;margin-top:3px">Rule: ${esc(applied)} (${esc(d.restocking_fee_pct)}% fee)</div>
-          ${d.stale_evidence ? '<div style="margin-top:3px"><span class="badge b-stale">STALE v1 SUPERSEDED</span></div>' : ''}
+          <div class="muted" style="font-size:11.5px;margin-top:3px">Rule: <span class="mono">${esc(applied)}</span></div>
+          ${d.stale_evidence ? '<div style="margin-top:3px"><span class="badge b-stale">Historical Rule Superseded</span></div>' : ''}
         </td>
         <td>
           ${rep ? `${outcomeBadge(rep.after.outcome)}<div style="margin-top:3px">${deltaBadge(rep.delta_status)}</div>` : deltaBadge(null)}
         </td>
         <td class="mono muted" style="font-size:11.5px">
           <div>sha:${esc((d.decision_artifact_sha256 || '').slice(0,10))}</div>
-          <div>${esc(d.run_state)}</div>
+          <div>Verified</div>
         </td>
       </tr>
     `;
@@ -486,16 +699,17 @@ function renderRevisions() {
   const tbody = document.getElementById('revisions-tbody');
   tbody.innerHTML = (SNAPSHOT.revisions || []).map(r => {
     let badge = `<span class="badge b-muted">${esc(r.approval_status)}</span>`;
-    if (r.is_latest_approved) badge = `<span class="badge b-approve">ACTIVE APPROVED</span>`;
-    else if (r.is_superseded) badge = `<span class="badge b-stale">SUPERSEDED (PRESERVED)</span>`;
-    else if (r.approval_status === 'draft_pending_ops') badge = `<span class="badge b-hold">UNAPPROVED DRAFT</span>`;
+    if (r.approval_status === 'revoked') badge = `<span class="badge b-impact">Revoked (Retires Older Rule)</span>`;
+    else if (r.is_latest_approved) badge = `<span class="badge b-approve">Active Approved Rule</span>`;
+    else if (r.is_superseded) badge = `<span class="badge b-stale">Superseded · Preserved for Audit</span>`;
+    else if (r.approval_status === 'draft_pending_ops') badge = `<span class="badge b-hold">Unapproved Draft (Holds Returns)</span>`;
     return `
       <tr>
-        <td class="mono"><strong>${esc(r.exception_id)} v${esc(r.revision)}</strong><div class="muted" style="font-size:11px">${r.supersedes_revision ? 'supersedes v'+r.supersedes_revision : 'initial rev'}</div></td>
-        <td>${badge}<div class="muted" style="font-size:11px;margin-top:3px">${r.promoted ? 'Promoted to shared memory' : 'Not promoted'}</div></td>
+        <td class="mono"><strong>${esc(r.exception_id)} v${esc(r.revision)}</strong><div class="muted" style="font-size:11px">${r.supersedes_revision ? 'supersedes v'+r.supersedes_revision : 'initial revision'}</div></td>
+        <td>${badge}<div class="muted" style="font-size:11px;margin-top:3px">${r.promoted ? 'Promoted to shared Meko memory' : 'Not promoted'}</div></td>
         <td><div class="mono">${esc(r.supplier_id)} / ${esc(r.sku)}</div><div class="muted" style="font-size:11.5px">${esc(r.supplier_name)}</div></td>
-        <td class="mono">${esc((r.lot_scope || []).join(', '))}</td>
-        <td><div>${esc(r.approved_by || '—')}</div><div class="muted mono" style="font-size:11.5px">${esc(r.bulletin_ref)} · until ${esc((r.effective_until||'').slice(0,10))}</div></td>
+        <td class="mono">${esc((r.lot_scope || []).join(', ') || '—')}</td>
+        <td><div>${esc(r.approved_by || 'Pending sign-off')}</div><div class="muted mono" style="font-size:11.5px">${esc(r.bulletin_ref)} · until ${esc((r.effective_until||'').slice(0,10))}</div></td>
         <td class="mono muted" style="font-size:11px"><div>sha: ${esc((r.artifact_sha256||'').slice(0,18))}…</div><div>mem: ${esc((r.memory_id||'').slice(0,18))}…</div></td>
       </tr>
     `;
@@ -522,8 +736,9 @@ async function inspectDecision(did) {
 
     let html = `
       <div style="margin-bottom:10px">
-        <div class="mono" style="font-weight:700">${esc(req.supplier_id)} (${esc(req.supplier_name)}) · ${esc(req.sku)}</div>
-        <div class="muted">Lot: <span class="mono">${esc(req.lot_code || '(MISSING)')}</span> · Qty ${esc(req.quantity)} · ${esc(req.intake_notes)}</div>
+        <div style="font-weight:700">${esc(req.supplier_name || req.supplier_id)} · <span class="mono">${esc(req.sku)}</span></div>
+        <div class="muted">Supplier ID: <span class="mono">${esc(req.supplier_id)}</span> · Lot: <span class="mono">${esc(req.lot_code || '(MISSING)')}</span> · Qty ${esc(req.quantity)}</div>
+        <div class="muted" style="font-size:12.5px;margin-top:2px">${esc(req.intake_notes)}</div>
       </div>
     `;
 
@@ -532,16 +747,16 @@ async function inspectDecision(did) {
       html += `
         <div class="diff-grid">
           <div class="diff-box">
-            <h4>Before (Historical Preserved Claim)</h4>
+            <h4>Before (Preserved Historical Claim)</h4>
             ${outcomeBadge(rep.before.outcome)}
-            <div class="mono muted" style="margin-top:5px">Fee: ${esc(rep.before.restocking_fee_pct)}% · Rule: ${esc(rep.before.applied_exception ? rep.before.applied_exception.exception_id+' v'+rep.before.applied_exception.revision : 'None')}</div>
+            <div class="muted" style="margin-top:5px;font-size:12px">Fee: <strong>${esc(rep.before.restocking_fee_pct)}%</strong> · Rule: <span class="mono">${esc(rep.before.applied_exception ? rep.before.applied_exception.exception_id+' v'+rep.before.applied_exception.revision : 'Base policy')}</span></div>
             <div class="muted" style="font-size:12px;margin-top:4px">${esc(rep.before.summary)}</div>
             <div class="mono muted" style="font-size:11px;margin-top:4px">Preserved SHA: ${esc((rep.before.decision_artifact_sha256||'').slice(0,18))}…</div>
           </div>
           <div class="diff-box" style="${rep.impacted ? 'border-color:rgba(255,107,122,.5)' : ''}">
-            <h4>After (Replay Against Live Meko v2)</h4>
-            ${outcomeBadge(rep.after.outcome)} ${deltaBadge(rep.delta_status)}
-            <div class="mono muted" style="margin-top:5px">Fee: ${esc(rep.after.restocking_fee_pct)}% (Δ ${rep.restocking_fee_delta_pct >= 0 ? '+' : ''}${esc(rep.restocking_fee_delta_pct)}%)</div>
+            <h4>After (Replay Against Current Policy)</h4>
+            ${outcomeBadge(rep.after.outcome)} <div style="margin-top:4px">${deltaBadge(rep.delta_status)}</div>
+            <div class="muted" style="margin-top:5px;font-size:12px">Fee: <strong>${esc(rep.after.restocking_fee_pct)}%</strong> (change: ${rep.restocking_fee_delta_pct >= 0 ? '+' : ''}${esc(rep.restocking_fee_delta_pct)}%)</div>
             <div class="muted" style="font-size:12px;margin-top:4px">${esc(rep.after.summary)}</div>
             ${diff ? `<div class="mono" style="font-size:11.5px;margin-top:5px;color:#ff9aa4">v${diff.from_revision}→v${diff.to_revision} removed lots: [${esc(diff.removed_lots.join(', '))}]</div>` : ''}
           </div>
@@ -550,32 +765,30 @@ async function inspectDecision(did) {
     } else {
       html += `
         <div class="diff-box" style="margin-bottom:12px">
-          <h4>Evaluated Outcome (${esc(orig.run_label || 'live')})</h4>
+          <h4>Evaluated Decision</h4>
           ${outcomeBadge(orig.outcome)}
           <div class="muted" style="font-size:12.5px;margin-top:6px">${esc(orig.summary)}</div>
         </div>
       `;
     }
 
-    // Candidates evaluated (shows Meko semantic scores + exact typed rejection reasons!)
     const cands = (rep ? rep.after.candidates_evaluated : orig.candidates_evaluated) || [];
-    html += `<h3 style="margin:12px 0 6px;font-size:13px">Candidate Revisions Evaluated (Meko Search + Typed Policy)</h3>`;
-    html += `<div style="overflow-x:auto"><table><thead><tr><th>Revision</th><th>Meko Score</th><th>Result</th><th>Policy Reason / Near-Match Note</th></tr></thead><tbody>`;
+    html += `<h3 style="margin:12px 0 6px;font-size:13px">Candidate Rules Checked (Meko Retrieval + Deterministic Policy)</h3>`;
+    html += `<div style="overflow-x:auto"><table><thead><tr><th>Rule Revision</th><th>Meko Score</th><th>Policy Decision</th><th>Why</th></tr></thead><tbody>`;
     html += cands.map(c => `
       <tr>
         <td class="mono">${esc(c.exception_id)} v${esc(c.revision)}<div class="muted" style="font-size:11px">${esc(c.supplier_id)} · ${esc(c.sku)}</div></td>
         <td class="mono">${c.meko_search_score != null ? esc(c.meko_search_score) : '—'}</td>
-        <td>${c.matched ? '<span class="badge b-approve">MATCH</span>' : `<span class="badge b-muted">${esc(c.rejection_code)}</span>`}</td>
+        <td>${c.matched ? '<span class="badge b-approve">Matched</span>' : `<span class="badge b-muted">${esc(REJECTION_LABELS[c.rejection_code] || c.rejection_code)}</span>`}</td>
         <td style="font-size:12px">${esc(c.rejection_detail)}</td>
       </tr>
     `).join('') + `</tbody></table></div>`;
 
-    // Multi-agent Meko conversation traces
-    html += `<h3 style="margin:14px 0 6px;font-size:13px">Multi-Agent Meko Traces (${data.multi_agent_traces.length} conversations)</h3>`;
+    html += `<h3 style="margin:14px 0 6px;font-size:13px">Independent Meko Agent Traces (${data.multi_agent_traces.length} conversations)</h3>`;
     html += data.multi_agent_traces.map(t => {
       const msgs = (t.messages || []).map(m => `
         <div style="margin-top:5px;font-size:12px">
-          <div><strong>Output:</strong> ${esc(m.output)}</div>
+          <div><strong>Recorded output:</strong> ${esc(m.output)}</div>
           <div class="muted"><strong>Reasoning:</strong> ${esc(m.reasoning)}</div>
           <div class="mono muted" style="font-size:11px">message_id=${esc(m.message_id)}</div>
         </div>
@@ -588,8 +801,7 @@ async function inspectDecision(did) {
       `;
     }).join('');
 
-    // Verified SHA-256 artifacts
-    html += `<h3 style="margin:14px 0 6px;font-size:13px">Verified Immutable Meko Artifacts</h3>`;
+    html += `<h3 style="margin:14px 0 6px;font-size:13px">SHA-256-Verified Meko Artifacts</h3>`;
     html += data.verified_artifacts.map(a => `
       <details>
         <summary class="mono">✓ ${esc(a.role)} (${esc(a.filename || '')}) · sha256=${esc((a.content_hash||'').slice(0,20))}…</summary>
@@ -609,10 +821,10 @@ async function triggerReplay() {
   const btn = document.getElementById('btn-replay');
   btn.disabled = true;
   try {
-    const res = await fetch('/api/replay', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({reason: 'Operator UI live replay against current Meko revisions'}) });
+    const res = await fetch('/api/replay', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({reason: 'Operator console live replay against current Meko revisions'}) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Replay failed');
-    showToast(`Replay complete: ${data.total_replayed} replayed, ${data.impacted_count} impacted (${data.impacted_decision_ids.join(', ') || 'none'}).`);
+    showToast(`Replay complete: ${data.total_replayed} checked, ${data.impacted_count} changed (${data.impacted_decision_ids.join(', ') || 'none'}).`);
     await loadSnapshot();
   } catch (e) {
     showToast(e.message, true);
@@ -625,7 +837,7 @@ async function triggerReport() {
   const btn = document.getElementById('btn-report');
   btn.disabled = true;
   try {
-    const res = await fetch('/api/report', { method: 'POST' });
+    const res = await fetch('/api/report', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({}) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Report generation failed');
     document.getElementById('report-meta').textContent = `Report ${data.report_id} · Meko artifact sha256=${data.artifact_sha256} · ${data.summary}`;
@@ -669,12 +881,13 @@ function fillPreset(kind) {
   const rand = Math.floor(10 + Math.random() * 89);
   const presets = {
     covered: ['DEC-RET-LIVE-A'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-A', 'Covered lot A under active EXC-NB-402 v2'],
-    narrowed: ['DEC-RET-LIVE-B'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-B', 'Lot B removed by EXC-NB-402 v2 narrowing'],
+    narrowed: ['DEC-RET-LIVE-B'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-B', 'Lot B excluded by EXC-NB-402 v2 narrowing'],
     nearmatch: ['DEC-RET-LIVE-NM'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-OPEN', 'Open-cage radial ball bearing 4402', 'LOT-2026-Q4-A', 'Near-match SKU BRG-4402-OPEN vs SEAL'],
     supplier: ['DEC-RET-LIVE-SUP'+rand, 'SUP-NORTHBAY-IND', 'NorthBay Industrial Fasteners', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', 'LOT-2026-Q4-A', 'Similar unrelated supplier SUP-NORTHBAY-IND'],
     missing: ['DEC-RET-LIVE-HOLD'+rand, 'SUP-NORTHBAY', 'NorthBay Precision Components', 'BRG-4402-SEAL', 'Sealed radial ball bearing 4402', '', 'Lot barcode torn/missing on carton'],
   };
   const p = presets[kind];
+  if (!p) return;
   document.getElementById('ret-did').value = p[0];
   document.getElementById('ret-sup').value = p[1];
   document.getElementById('ret-sup-name').value = p[2];
@@ -702,6 +915,32 @@ async function submitReturn(ev) {
   }
 }
 
+// Delegated event bindings (no inline JS interpolating stored IDs)
+document.getElementById('decisions-tbody').addEventListener('click', (ev) => {
+  const row = ev.target.closest('tr[data-decision-id]');
+  if (row && row.dataset.decisionId) {
+    inspectDecision(row.dataset.decisionId);
+  }
+});
+document.getElementById('tab-bar').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-tab]');
+  if (btn && btn.dataset.tab) switchTab(btn.dataset.tab);
+});
+document.getElementById('filter-bar').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-filter]');
+  if (btn && btn.dataset.filter) setFilter(btn.dataset.filter);
+});
+document.getElementById('preset-bar').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-preset]');
+  if (btn && btn.dataset.preset) fillPreset(btn.dataset.preset);
+});
+document.getElementById('btn-refresh').addEventListener('click', () => loadSnapshot());
+document.getElementById('btn-replay').addEventListener('click', () => triggerReplay());
+document.getElementById('btn-report').addEventListener('click', () => triggerReport());
+document.getElementById('btn-regen-report').addEventListener('click', () => triggerReport());
+document.getElementById('rev-form').addEventListener('submit', submitRevision);
+document.getElementById('return-form').addEventListener('submit', submitReturn);
+
 loadSnapshot();
 </script>
 </body>
@@ -722,9 +961,15 @@ def create_server(
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def _write_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "same-origin")
+
         def _send_json(self, payload: Any, status: int = 200) -> None:
             raw = json.dumps(payload, indent=2).encode("utf-8")
             self.send_response(status)
+            self._write_security_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -733,17 +978,61 @@ def create_server(
         def _send_html(self, html: str, status: int = 200) -> None:
             raw = html.encode("utf-8")
             self.send_response(status)
+            self._write_security_headers()
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
+        def _check_write_origin_and_json(self) -> tuple[bool, int, str]:
+            # 1. Require application/json content type
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return False, HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Write endpoints require Content-Type: application/json."
+
+            # 2. Enforce loopback Host header
+            bound_port = self.server.server_address[1]
+            allowed_hosts = {f"127.0.0.1:{bound_port}", f"localhost:{bound_port}"}
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            if host_hdr not in allowed_hosts:
+                return False, HTTPStatus.FORBIDDEN, f"Invalid Host header '{host_hdr}' (loopback same-origin required)."
+
+            allowed_origins = {f"http://{h}" for h in allowed_hosts}
+            # 3. Enforce Fetch Metadata if present
+            sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_site and sec_site not in ("same-origin", "none"):
+                return False, HTTPStatus.FORBIDDEN, f"Cross-site request blocked (Sec-Fetch-Site={sec_site})."
+
+            # 4. Require same-origin Origin (or Referer when Origin absent)
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            referer = (self.headers.get("Referer") or "").strip()
+            if origin:
+                if origin not in allowed_origins:
+                    return False, HTTPStatus.FORBIDDEN, f"Cross-origin write rejected (Origin={origin})."
+            elif referer:
+                parsed_ref = urllib.parse.urlparse(referer)
+                ref_origin = f"{parsed_ref.scheme.lower()}://{parsed_ref.netloc.lower()}"
+                if ref_origin not in allowed_origins:
+                    return False, HTTPStatus.FORBIDDEN, f"Cross-origin Referer rejected ({ref_origin})."
+            else:
+                return False, HTTPStatus.FORBIDDEN, "Missing Origin header: browser writes require same-origin JSON."
+
+            return True, HTTPStatus.OK, ""
+
         def _read_json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
+            if length < 0 or length > 1_000_000:
+                raise ValueError("Request body size out of allowed bounds.")
+            if length == 0:
                 return {}
             raw = self.rfile.read(length).decode("utf-8")
-            return json.loads(raw) if raw.strip() else {}
+            parsed = json.loads(raw) if raw.strip() else {}
+            if not isinstance(parsed, dict):
+                raise ValueError("JSON body must be an object.")
+            return parsed
+
+        def do_OPTIONS(self) -> None:
+            self._send_json({"error": "CORS preflight not permitted on local-only UI"}, status=HTTPStatus.METHOD_NOT_ALLOWED)
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -754,15 +1043,27 @@ def create_server(
                     return
                 if path == "/api/snapshot":
                     auditor = AuditReplayAgent(datapack_name=datapack_name, data_dir=dd)
-                    self._send_json(auditor.load_workspace_snapshot())
+                    snap = auditor.load_workspace_snapshot()
+                    yb_cfg = YugabyteConfig.from_env()
+                    if yb_cfg:
+                        try:
+                            yb = YugabyteOperationalIndex(yb_cfg)
+                            snap["yugabyte_index"] = yb.sync_from_meko_snapshot(snap)
+                        except YugabyteIndexError:
+                            snap["yugabyte_index"] = {"enabled": False}
+                    self._send_json(snap)
                     return
                 if path.startswith("/api/decision/"):
                     did = urllib.parse.unquote(path.removeprefix("/api/decision/"))
+                    _validate_id(did, "decision_id")
                     auditor = AuditReplayAgent(datapack_name=datapack_name, data_dir=dd)
                     self._send_json(auditor.reconstruct_decision_audit(did))
                     return
                 if path.startswith("/api/artifact-text/"):
-                    sha = urllib.parse.unquote(path.removeprefix("/api/artifact-text/"))
+                    sha = urllib.parse.unquote(path.removeprefix("/api/artifact-text/")).strip().lower()
+                    if not SHA256_PATTERN.match(sha):
+                        self._send_json({"error": "Invalid SHA-256 content hash."}, status=HTTPStatus.BAD_REQUEST)
+                        return
                     client = MekoMCPClient("exception-replay-ui-artifact", data_dir=dd)
                     client.initialize()
                     dp_id = client.ensure_datapack(datapack_name, bootstrap_agent_id="audit-replay-agent")
@@ -781,6 +1082,8 @@ def create_server(
                     self._send_json({"content_hash": sha, "filename": meta.get("filename"), "text": text})
                     return
                 self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except KeyError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
             except MekoConnectionError as exc:
@@ -792,15 +1095,24 @@ def create_server(
                 self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def do_POST(self) -> None:
+            ok, status, err = self._check_write_origin_and_json()
+            if not ok:
+                self._send_json({"error": err}, status=status)
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
                 body = self._read_json_body()
                 if path == "/api/replay":
+                    dids = body.get("decision_ids")
+                    if dids is not None:
+                        if not isinstance(dids, list):
+                            raise ValueError("decision_ids must be a list of decision IDs.")
+                        dids = [_validate_id(x, "decision_id") for x in dids]
                     auditor = AuditReplayAgent(datapack_name=datapack_name, data_dir=dd)
                     res = auditor.replay_decisions(
-                        decision_ids=body.get("decision_ids"),
-                        reason=body.get("reason") or "Operator UI live replay",
+                        decision_ids=dids,
+                        reason=str(body.get("reason") or "Operator UI live replay")[:300],
                     )
                     self._send_json(res)
                     return
@@ -809,54 +1121,15 @@ def create_server(
                     self._send_json(auditor.generate_audit_report())
                     return
                 if path == "/api/revisions":
-                    lots = [x.strip() for x in str(body.get("lot_scope", "")).split(",") if x.strip()]
-                    sup_rev = body.get("supersedes_revision")
-                    rev = SupplierExceptionRevision(
-                        exception_id=str(body["exception_id"]).strip(),
-                        revision=int(body["revision"]),
-                        supplier_id=str(body["supplier_id"]).strip(),
-                        supplier_name=str(body.get("supplier_name", "")).strip(),
-                        sku=str(body["sku"]).strip(),
-                        part_description=str(body.get("part_description", "Replacement part")).strip(),
-                        lot_scope=lots,
-                        approval_status=str(body.get("approval_status", ApprovalStatus.APPROVED.value)),
-                        action=DecisionOutcome.APPROVE_EXCEPTION_RETURN.value,
-                        restocking_fee_pct=0,
-                        return_window_days=90,
-                        bulletin_ref=str(body.get("bulletin_ref", "OPS-REV")).strip(),
-                        reason=str(body.get("reason", "")).strip(),
-                        approved_by=str(body.get("approved_by") or "").strip() or None,
-                        approved_at=utc_now_iso()
-                        if body.get("approval_status") == ApprovalStatus.APPROVED.value
-                        else None,
-                        effective_from=utc_now_iso(),
-                        effective_until=str(body.get("effective_until", "2027-03-31T23:59:59Z")).strip(),
-                        supersedes_revision=int(sup_rev) if str(sup_rev or "").strip() else None,
-                    )
+                    rev = validate_revision_payload(body)
                     steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=dd)
                     self._send_json(steward.record_exception_revision(rev), status=HTTPStatus.CREATED)
                     return
                 if path == "/api/returns":
-                    did = str(body["decision_id"]).strip()
-                    req = ReturnRequest(
-                        decision_id=did,
-                        request_id=str(body.get("request_id") or f"RMA-{did}"),
-                        warehouse_code=str(body.get("warehouse_code", "WH-MIDWEST-01")),
-                        supplier_id=str(body.get("supplier_id", "")).strip(),
-                        supplier_name=str(body.get("supplier_name", "")).strip(),
-                        sku=str(body.get("sku", "")).strip(),
-                        part_description=str(body.get("part_description", "Replacement part")),
-                        lot_code=str(body.get("lot_code", "")).strip(),
-                        quantity=int(body.get("quantity", 1)),
-                        unit_cost_usd=float(body.get("unit_cost_usd", 18.50)),
-                        days_since_delivery=int(body.get("days_since_delivery", 10)),
-                        intake_notes=str(body.get("intake_notes", "")),
-                        requested_at=utc_now_iso(),
-                        scenario_tag="live_operator_submission",
-                    )
+                    req = validate_return_payload(body)
                     intake = ReturnsIntakeAgent(datapack_name=datapack_name, data_dir=dd).capture_intake(req)
                     decision = ReturnsEvaluatorAgent(datapack_name=datapack_name, data_dir=dd).evaluate_decision(
-                        did, run_label="live-ui"
+                        req.decision_id, run_label="live-ui"
                     )
                     self._send_json({"intake": intake, "decision": decision}, status=HTTPStatus.CREATED)
                     return

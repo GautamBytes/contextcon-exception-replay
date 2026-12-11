@@ -32,6 +32,7 @@ from .models import (
 )
 from .policy import (
     LoadedRevision,
+    effective_governing_revisions,
     evaluate_return_policy,
     latest_approved_revisions_by_exception,
 )
@@ -73,6 +74,33 @@ def _load_all_revisions_from_meko(
         conversation_id=conversation_id,
         agent_id=agent_id,
     )
+    # Cross-check Meko's promoted_memories store directly.
+    # Local Meko memory_get_all(promoted=True) returns newest 20 items (no page input).
+    # Never treat an unrecognized shape as verified; when total_pages > 1, verify older
+    # items via steward's explicit promotion write receipt + KB promoted-memory check.
+    promoted_ids_page1: set[str] | None = None
+    promoted_list_complete = False
+    promoted_shape_valid = False
+    try:
+        prom_res = client.call_tool(
+            "memory_get_all",
+            {
+                "datapack_id": datapack_id,
+                "conversation_id": conversation_id,
+                "agent_id": agent_id,
+                "promoted": True,
+            },
+        )
+        if isinstance(prom_res, dict) and isinstance(prom_res.get("promoted_memories"), list):
+            promoted_shape_valid = True
+            prom_rows = prom_res["promoted_memories"]
+            promoted_ids_page1 = {
+                str(m.get("id")) for m in prom_rows if isinstance(m, dict) and m.get("id")
+            }
+            promoted_list_complete = int(prom_res.get("total_pages", 1) or 1) <= 1
+    except MekoConnectionError:
+        promoted_shape_valid = False
+
     seen_keys: set[tuple[str, int, str]] = set()
     loaded: list[LoadedRevision] = []
     for conv in convs:
@@ -94,6 +122,28 @@ def _load_all_revisions_from_meko(
             continue
         seen_keys.add(dedup_key)
         mem_id = meta.get("memory_id")
+        is_promoted = False
+        if promoted_shape_valid and bool(meta.get("promoted", False)) and mem_id:
+            if promoted_ids_page1 is not None and str(mem_id) in promoted_ids_page1:
+                is_promoted = True
+            elif not promoted_list_complete:
+                # Beyond newest 20: require explicit steward promotion receipt + KB lookup
+                receipt_ok = bool(meta.get("promote_verified_at")) and str(mem_id) in set(
+                    meta.get("promote_receipt_ids") or []
+                )
+                if receipt_ok:
+                    kb_check = client.context_search(
+                        datapack_id=datapack_id,
+                        conversation_id=conversation_id,
+                        agent_id=agent_id,
+                        query=f"{rev.exception_id} rev={rev.revision} {art_sha[:16]}",
+                        limit=5,
+                    )
+                    kb_rows = (kb_check.get("results") or {}).get("knowledge_base") or []
+                    is_promoted = any(
+                        str((row.get("metadata_filters") or {}).get("memory_id") or "") == str(mem_id)
+                        for row in kb_rows
+                    )
         score = None
         if score_by_memory_id and mem_id and mem_id in score_by_memory_id:
             score = score_by_memory_id[mem_id]
@@ -103,7 +153,7 @@ def _load_all_revisions_from_meko(
                 artifact_sha256=art_sha,
                 memory_id=mem_id,
                 conversation_id=str(conv.get("id")),
-                promoted=bool(meta.get("promoted", False)),
+                promoted=is_promoted,
                 meko_search_score=score,
             )
         )
@@ -176,19 +226,21 @@ class SupplierPolicyStewardAgent:
         expected_sha = sha256_json(payload)
         session_id = f"exc-rev-{rev.exception_id}-v{rev.revision}-{expected_sha[:12]}"
 
+        # Start as pending so a partial/failed publication can NEVER authorize an exception
         conv_id = client.create_conversation(
             datapack_id=dp_id,
             agent_id=self.agent_id,
             session_id=session_id,
             title=f"Exception Revision {rev.exception_id} v{rev.revision} ({rev.approval_status})",
             metadata={
-                "record_type": "supplier_exception_revision",
+                "record_type": "supplier_exception_revision_pending",
                 "exception_id": rev.exception_id,
                 "revision": rev.revision,
                 "supplier_id": rev.supplier_id,
                 "sku": rev.sku,
                 "approval_status": rev.approval_status,
                 "artifact_sha256": expected_sha,
+                "promoted": False,
             },
         )
 
@@ -233,15 +285,31 @@ class SupplierPolicyStewardAgent:
         promoted = False
         promote_result: dict[str, Any] | None = None
         if rev.approval_status == ApprovalStatus.APPROVED.value:
+            if not (rev.approved_by and rev.approved_by.strip()) or not rev.approved_at:
+                raise ValueError(
+                    f"Cannot publish approved revision {rev.exception_id} v{rev.revision} without approved_by and approved_at."
+                )
             promote_result = client.memory_promote(
                 datapack_id=dp_id,
                 conversation_id=conv_id,
                 agent_id=self.agent_id,
                 memory_ids=[mem_id],
             )
+            inserted = set(promote_result.get("inserted_ids") or [])
+            updated = set(promote_result.get("updated_ids") or [])
+            not_found = set(promote_result.get("not_found_ids") or [])
+            if mem_id not in (inserted | updated) or mem_id in not_found:
+                raise MekoIntegrityError(
+                    f"memory_promote verification failed for {rev.exception_id} v{rev.revision}: {promote_result}"
+                )
             promoted = True
 
-        # Update conversation metadata with resolved memory_id and promotion state
+        # Update conversation metadata with resolved memory_id and explicit promotion receipt
+        promote_receipt_ids = (
+            sorted(set(promote_result.get("inserted_ids") or []) | set(promote_result.get("updated_ids") or []))
+            if promote_result
+            else []
+        )
         client.update_conversation_metadata(
             datapack_id=dp_id,
             conversation_id=conv_id,
@@ -259,6 +327,8 @@ class SupplierPolicyStewardAgent:
                 "artifact_id": art.get("artifact_id"),
                 "memory_id": mem_id,
                 "promoted": promoted,
+                "promote_verified_at": utc_now_iso() if promoted else None,
+                "promote_receipt_ids": promote_receipt_ids,
             },
         )
 
@@ -815,7 +885,9 @@ class AuditReplayAgent:
             conversation_id=conv_id,
             agent_id=self.agent_id,
         )
-        latest_approved = latest_approved_revisions_by_exception(revisions)
+        now_iso = utc_now_iso()
+        governing = effective_governing_revisions(revisions, evaluated_at=now_iso)
+        latest_approved = latest_approved_revisions_by_exception(revisions, evaluated_at=now_iso)
 
         intakes: dict[str, dict[str, Any]] = {}
         decisions: list[dict[str, Any]] = []
@@ -860,14 +932,15 @@ class AuditReplayAgent:
                 stale = False
                 superseded_by = None
                 if applied and applied.get("exception_id"):
-                    lat = latest_approved.get(applied["exception_id"])
-                    if lat and lat.revision.revision > int(applied["revision"]):
+                    gov = governing.get(applied["exception_id"])
+                    if gov and gov.revision.revision > int(applied["revision"]):
                         stale = True
                         superseded_by = {
-                            "revision": lat.revision.revision,
-                            "artifact_sha256": lat.artifact_sha256,
-                            "lot_scope": lat.revision.lot_scope,
-                            "approved_by": lat.revision.approved_by,
+                            "revision": gov.revision.revision,
+                            "approval_status": gov.revision.approval_status,
+                            "artifact_sha256": gov.artifact_sha256,
+                            "lot_scope": gov.revision.lot_scope,
+                            "approved_by": gov.revision.approved_by,
                         }
                 decisions.append(
                     {
@@ -919,12 +992,13 @@ class AuditReplayAgent:
 
         rev_dicts = []
         for lr in revisions:
+            gov = governing.get(lr.revision.exception_id)
             lat = latest_approved.get(lr.revision.exception_id)
             is_latest = lat is not None and lat.revision.revision == lr.revision.revision
             is_superseded = (
                 lr.revision.approval_status == ApprovalStatus.APPROVED.value
-                and lat is not None
-                and lr.revision.revision < lat.revision.revision
+                and gov is not None
+                and lr.revision.revision < gov.revision.revision
             )
             rev_dicts.append(
                 {
@@ -985,7 +1059,9 @@ class AuditReplayAgent:
             agent_id=self.agent_id,
         )
         rev_by_key = {(r.revision.exception_id, r.revision.revision): r for r in revisions}
-        latest_approved = latest_approved_revisions_by_exception(revisions)
+        now_iso = utc_now_iso()
+        governing = effective_governing_revisions(revisions, evaluated_at=now_iso)
+        latest_approved = latest_approved_revisions_by_exception(revisions, evaluated_at=now_iso)
 
         # Find all conversations belonging to this decision_id
         intake_convs = []
@@ -1176,7 +1252,7 @@ class AuditReplayAgent:
             conversation_id=session_cid,
             agent_id=self.agent_id,
         )
-        latest_approved = latest_approved_revisions_by_exception(live_revisions)
+        governing = effective_governing_revisions(live_revisions, evaluated_at=replay_ts)
         rev_by_key = {(r.revision.exception_id, r.revision.revision): r for r in live_revisions}
 
         # Pick original (earliest) decision record per decision_id so v1 history is preserved cleanly
@@ -1259,11 +1335,12 @@ class AuditReplayAgent:
                 for r in live_revisions
             ]
 
-            # Evaluate under current live revisions using original evaluated_at so expiry tests stay faithful
+            # Compare the immutable original request against policy effective at replay_ts
+            # (preserving original intake inputs and original historical v1 decision artifact).
             replay_eval = evaluate_return_policy(
                 request,
                 scored_revs,
-                evaluated_at=str(orig.get("evaluated_at") or replay_ts),
+                evaluated_at=replay_ts,
             )
 
             before_outcome = str(orig.get("outcome"))
@@ -1287,20 +1364,25 @@ class AuditReplayAgent:
                 eid = before_applied["exception_id"]
                 old_num = int(before_applied["revision"])
                 old_rev = rev_by_key.get((eid, old_num))
-                lat_rev = latest_approved.get(eid)
-                if lat_rev and lat_rev.revision.revision > old_num:
+                gov_rev = governing.get(eid)
+                if gov_rev and gov_rev.revision.revision > old_num:
                     stale_evidence = True
                     old_lots = set(old_rev.revision.lot_scope) if old_rev else set()
-                    new_lots = set(lat_rev.revision.lot_scope)
+                    new_lots = (
+                        set()
+                        if gov_rev.revision.approval_status == ApprovalStatus.REVOKED.value
+                        else set(gov_rev.revision.lot_scope)
+                    )
                     lot_scope_diff = {
                         "exception_id": eid,
                         "from_revision": old_num,
-                        "to_revision": lat_rev.revision.revision,
+                        "to_revision": gov_rev.revision.revision,
+                        "to_status": gov_rev.revision.approval_status,
                         "removed_lots": sorted(old_lots - new_lots),
                         "added_lots": sorted(new_lots - old_lots),
                         "retained_lots": sorted(old_lots & new_lots),
                         "old_artifact_sha256": before_applied.get("artifact_sha256"),
-                        "new_artifact_sha256": lat_rev.artifact_sha256,
+                        "new_artifact_sha256": gov_rev.artifact_sha256,
                     }
 
             if before_outcome != after_outcome:

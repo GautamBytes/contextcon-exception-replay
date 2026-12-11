@@ -38,6 +38,7 @@ from .scenarios import (
     post_restart_v2_request,
 )
 from .web_ui import create_server
+from .yugabyte_index import YugabyteConfig, YugabyteIndexError, YugabyteOperationalIndex
 
 
 def _print_json(data: Any) -> None:
@@ -48,6 +49,23 @@ def cmd_run_demo(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
     dp_name = args.datapack
     port = args.meko_port
+
+    if getattr(args, "require_yugabyte", False) and getattr(args, "no_yugabyte", False):
+        raise SystemExit("Cannot combine --require-yugabyte and --no-yugabyte.")
+    yb_cfg = YugabyteConfig.from_env(
+        ysqlsh=getattr(args, "yb_ysqlsh", None),
+        host=getattr(args, "yb_host", None),
+        port=getattr(args, "yb_port", None),
+        schema=getattr(args, "yb_schema", None),
+    )
+    if getattr(args, "require_yugabyte", False):
+        if not yb_cfg:
+            raise SystemExit(
+                "YugabyteDB required (--require-yugabyte) but ysqlsh was not found. "
+                "Set YUGABYTE_YSQLSH or pass --yb-ysqlsh."
+            )
+        # Fail fast if YugabyteDB YSQL is not answering SQL queries
+        YugabyteOperationalIndex(yb_cfg).wait_until_ready(timeout_seconds=10.0)
 
     print(f"[1/8] Ensuring official local Meko is running on 127.0.0.1:{port} (data_dir={data_dir})...")
     st_before = ensure_meko_running(data_dir=data_dir, port=port)
@@ -144,33 +162,60 @@ def cmd_run_demo(args: argparse.Namespace) -> int:
     report = auditor.generate_audit_report()
     print(f"      Audit Report saved to Meko: {report['report_id']} (sha256={report['artifact_sha256']})")
 
+    yb_summary: dict[str, Any] | None = None
+    if yb_cfg and not getattr(args, "no_yugabyte", False):
+        try:
+            yb = YugabyteOperationalIndex(yb_cfg)
+            ver = yb.wait_until_ready(timeout_seconds=5.0)
+            snap = auditor.load_workspace_snapshot()
+            yb_summary = yb.sync_from_meko_snapshot(snap)
+            affected_nb = yb.query_affected_decisions(
+                snap["datapack_id"], "EXC-NB-402", below_revision=2
+            )
+            followup = yb.query_ops_followup_queue(snap["datapack_id"])
+            yb_summary["affected_exc_nb_402_v1_ids"] = [r["decision_id"] for r in affected_nb]
+            yb_summary["ops_followup_decision_ids"] = [r["decision_id"] for r in followup]
+            print(
+                f"[YSQL] Synced operational index to YugabyteDB ({ver.split(',')[0]} at "
+                f"{yb_cfg.host}:{yb_cfg.port}, schema={yb_cfg.schema}): "
+                f"decisions={yb_summary.get('decisions_indexed')}, "
+                f"replays={yb_summary.get('replays_indexed')}, "
+                f"affected(EXC-NB-402<v2)={yb_summary['affected_exc_nb_402_v1_ids']}, "
+                f"ops_followup={yb_summary['ops_followup_decision_ids']}"
+            )
+        except YugabyteIndexError as exc:
+            if getattr(args, "require_yugabyte", False):
+                raise
+            print(f"[YSQL] Optional YugabyteDB index skipped (unavailable: {exc})")
+
     if args.json_summary:
-        _print_json(
-            {
-                "meko_pid_before_restart": pid_before,
-                "meko_pid_after_restart": pid_after,
-                "datapack_name": dp_name,
-                "datapack_id": kb_res["datapack_id"],
-                "fresh_post_restart_decision": {
-                    "decision_id": fresh_dec["decision_id"],
-                    "outcome": fresh_dec["outcome"],
-                    "reason_code": fresh_dec["reason_code"],
-                    "artifact_sha256": fresh_dec.get("decision_artifact_sha256"),
-                },
-                "replay_summary": {
-                    "batch_id": replay_res["replay_batch_id"],
-                    "total_replayed": replay_res["total_replayed"],
-                    "impacted_count": replay_res["impacted_count"],
-                    "impacted_decision_ids": replay_res["impacted_decision_ids"],
-                    "stale_evidence_count": replay_res["stale_evidence_count"],
-                },
-                "audit_report": {
-                    "report_id": report["report_id"],
-                    "artifact_sha256": report["artifact_sha256"],
-                    "summary": report["summary"],
-                },
-            }
-        )
+        summary_obj = {
+            "meko_pid_before_restart": pid_before,
+            "meko_pid_after_restart": pid_after,
+            "datapack_name": dp_name,
+            "datapack_id": kb_res["datapack_id"],
+            "fresh_post_restart_decision": {
+                "decision_id": fresh_dec["decision_id"],
+                "outcome": fresh_dec["outcome"],
+                "reason_code": fresh_dec["reason_code"],
+                "artifact_sha256": fresh_dec.get("decision_artifact_sha256"),
+            },
+            "replay_summary": {
+                "batch_id": replay_res["replay_batch_id"],
+                "total_replayed": replay_res["total_replayed"],
+                "impacted_count": replay_res["impacted_count"],
+                "impacted_decision_ids": replay_res["impacted_decision_ids"],
+                "stale_evidence_count": replay_res["stale_evidence_count"],
+            },
+            "audit_report": {
+                "report_id": report["report_id"],
+                "artifact_sha256": report["artifact_sha256"],
+                "summary": report["summary"],
+            },
+        }
+        if yb_summary is not None:
+            summary_obj["yugabyte_index"] = yb_summary
+        _print_json(summary_obj)
     return 0
 
 
@@ -324,6 +369,47 @@ def cmd_meko_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_yb_sync(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    cfg = YugabyteConfig.from_env(
+        ysqlsh=args.yb_ysqlsh, host=args.yb_host, port=args.yb_port, schema=args.yb_schema
+    )
+    if not cfg:
+        raise SystemExit("YugabyteDB ysqlsh not found. Set YUGABYTE_YSQLSH or pass --yb-ysqlsh.")
+    yb = YugabyteOperationalIndex(cfg)
+    yb.wait_until_ready(timeout_seconds=10.0)
+    snap = AuditReplayAgent(datapack_name=args.datapack, data_dir=data_dir).load_workspace_snapshot()
+    summary = yb.sync_from_meko_snapshot(snap)
+    summary["ops_followup_queue"] = yb.query_ops_followup_queue(snap["datapack_id"])
+    _print_json(summary)
+    return 0
+
+
+def cmd_yb_affected(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    cfg = YugabyteConfig.from_env(
+        ysqlsh=args.yb_ysqlsh, host=args.yb_host, port=args.yb_port, schema=args.yb_schema
+    )
+    if not cfg:
+        raise SystemExit("YugabyteDB ysqlsh not found. Set YUGABYTE_YSQLSH or pass --yb-ysqlsh.")
+    yb = YugabyteOperationalIndex(cfg)
+    yb.wait_until_ready(timeout_seconds=10.0)
+    snap = AuditReplayAgent(datapack_name=args.datapack, data_dir=data_dir).load_workspace_snapshot()
+    rows = yb.query_affected_decisions(
+        snap["datapack_id"], args.exception_id, below_revision=args.below_revision
+    )
+    _print_json(
+        {
+            "datapack_id": snap["datapack_id"],
+            "exception_id": args.exception_id,
+            "below_revision": args.below_revision,
+            "affected_count": len(rows),
+            "affected_decisions": rows,
+        }
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="exception-replay", description="Exception Replay on Local Meko MCP")
     p.add_argument("--datapack", default=DEFAULT_DATAPACK_NAME, help="Meko datapack name")
@@ -334,6 +420,12 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--reset", action="store_true", help="Delete and recreate the datapack before running")
     d.add_argument("--meko-port", type=int, default=DEFAULT_PORT)
     d.add_argument("--json-summary", action="store_true")
+    d.add_argument("--no-yugabyte", action="store_true", help="Run in lightweight Meko-only mode")
+    d.add_argument("--require-yugabyte", action="store_true", help="Fail if YugabyteDB YSQL index is unreachable")
+    d.add_argument("--yb-ysqlsh", default=None)
+    d.add_argument("--yb-host", default=None)
+    d.add_argument("--yb-port", type=int, default=None)
+    d.add_argument("--yb-schema", default=None)
     d.set_defaults(func=cmd_run_demo)
 
     i = sub.add_parser("intake", help="Agent 2: Capture one synthetic return request into Meko")
@@ -404,6 +496,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     ms = sub.add_parser("meko-status", help="Show local Meko server status JSON")
     ms.set_defaults(func=cmd_meko_status)
+
+    ys = sub.add_parser("yb-sync", help="Project live Meko snapshot into optional local YugabyteDB YSQL index")
+    ys.add_argument("--yb-ysqlsh", default=None)
+    ys.add_argument("--yb-host", default=None)
+    ys.add_argument("--yb-port", type=int, default=None)
+    ys.add_argument("--yb-schema", default=None)
+    ys.set_defaults(func=cmd_yb_sync)
+
+    ya = sub.add_parser("yb-affected", help="Query YugabyteDB YSQL index for decisions affected by an exception revision")
+    ya.add_argument("--exception-id", required=True)
+    ya.add_argument("--below-revision", type=int, required=True)
+    ya.add_argument("--yb-ysqlsh", default=None)
+    ya.add_argument("--yb-host", default=None)
+    ya.add_argument("--yb-port", type=int, default=None)
+    ya.add_argument("--yb-schema", default=None)
+    ya.set_defaults(func=cmd_yb_affected)
 
     return p
 

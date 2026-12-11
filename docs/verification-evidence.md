@@ -1,68 +1,53 @@
-# Verification Evidence (Real Local Meko 1.20261210.0)
+# Verification Evidence (Real Local Meko 1.20261210.0 + Official Local YugabyteDB 2026.1.3.2 YSQL)
 
-All evidence below was captured from live execution on macOS (Apple Silicon `darwin/arm64`, Python 3.14.7) against the official Apache 2.0 release `meko-v1.20261210.0` running on loopback `http://127.0.0.1:7791/mcp` with isolated `--data-dir` (`.meko-data/`). No bearer tokens or credentials are logged.
+All evidence below was captured from live execution on macOS (Apple Silicon `darwin/arm64`, Python 3.14.7) with zero cloud accounts, zero global hooks, zero third-party LLM keys, and zero logged tokens.
 
-## 1. Official Binary & Checksum Verification
+## 1. Real Local Services Verified
 
-- Release: `https://github.com/yugabyte/meko/releases/tag/meko-v1.20261210.0` (commit `2a0363c`)
-- Artifact: `meko-1.20261210.0-darwin-arm64.tar.gz` — verified `OK` against official `SHA256SUMS`
-- Engine: Go 1.26.0, SQLite 3.53.4, `sqlite-vec` v0.1.9, Schema 16
-- Local context engine: `Xenova/all-MiniLM-L6-v2` (384 dims) + `Xenova/ms-marco-MiniLM-L-6-v2` reranker (`transformers.js`, `usage_stats.sends: false`)
-- Live `tools/list` output captured in [meko-local-mcp-tools.json](meko-local-mcp-tools.json) (40 MCP tools).
+- **Official Local Meko OSS**: `meko-v1.20261210.0` (`meko-1.20261210.0-darwin-arm64.tar.gz`, SHA-256 verified against `SHA256SUMS`), isolated `--data-dir` (`.meko-data/`), loopback `http://127.0.0.1:7791/mcp`.
+  - Storage engine: SQLite 3.53.4 + `sqlite-vec` v0.1.9 (Schema 16).
+  - Local context engine: `Xenova/all-MiniLM-L6-v2` (384 dims) + `Xenova/ms-marco-MiniLM-L-6-v2` reranker (`transformers.js`, `usage_stats.sends: false`).
+  - Live `tools/list` output (40 MCP tools): [meko-local-mcp-tools.json](meko-local-mcp-tools.json).
+- **Official Local YugabyteDB YSQL** (optional operational index, configurable via env vars):
+  - Native macOS ARM `yugabyte-2026.1.3.2` (checksum-verified, loopback-only, callhome off).
+  - Live `SELECT version();`: `PostgreSQL 15.12-YB-2026.1.3.2-b0 on aarch64-apple-darwin24.6.0`.
 
-## 2. Initial Cross-Process & Cross-Restart MCP Spike
+## 2. Independent Agent Execution vs. Deterministic Application Logic
 
-Script: `scripts/spike_meko_mcp.py`
+- **Independent Meko Agent Sessions** (verified distinct `agent_id`s & `conversation_id`s persisted in Meko):
+  1. `supplier-policy-steward` — uploads Base Policy KB, writes immutable revisions + promoted memories.
+  2. `returns-intake-agent` — captures synthetic replacement-part intakes as immutable Meko artifacts.
+  3. `returns-evaluator-agent` — independently opens a fresh MCP session, runs live `context_search`/`memory_search`/`artifact_get`, verifies `promoted_memories`, and records decision artifacts.
+  4. `audit-replay-agent` — reads `conversation_list`, pulls owner-scoped `conversation_get` traces across all agents, verifies SHA-256 artifacts, replays against current effective policy, and persists the Audit Report.
+- **Deterministic Application Logic** (`src/exception_replay/policy.py`, `src/exception_replay/models.py`):
+  - Strictly enforces exact `supplier_id`, exact `sku`, exact `lot_code` membership, verified promotion + approver metadata, effective-date precedence, effective revocations without fallback, contradictory-duplicate holds, and SHA-256 verification.
+  - **No external LLM API is called** in the default no-key local demo.
 
-- **Writer process** (`supplier-policy-writer`, Meko PID `59886`):
-  - `artifact_put` (`EXC-NB-402-v1.json`): `artifact_id=3ac3de21-3036-434f-95bc-a7151fd57631`, `content_hash=d1d58c2ebeb8e1e01ec076f693808998a13edc7bc7da83067e802e7e425e78cc` (exact SHA-256 match)
-  - `memory_add`: `id=d67757be-76dc-405e-8d10-8eaa597d8d93`
-  - `conversation_add_message`: `message_id=454097a0a58e178222ed722dd13f9167`
-- **Full Meko server restart**: `meko stop` → `meko start` (new PID `59931`, context engine ready in `0.2s`, persisted storage confirmed: 509 B artifacts, 532 B memories, 477 B conversations).
-- **Separate reader process** (`returns-evaluator-agent`):
-  - `memory_search` hit `d67757be-76dc-405e-8d10-8eaa597d8d93` (`score=0.6455`)
-  - `artifact_get` returned byte-identical `EXC-NB-402-v1.json` matching SHA-256
-  - `memory_promote` succeeded locally (`inserted_ids=["d67757be-76dc-405e-8d10-8eaa597d8d93"]`)
-  - Confirmed `conversation_get` enforces `agent_id` ownership (`agent_id_mismatch` when queried with a non-owner `agent_id`; owner discovered via `conversation_list`).
-
-## 3. Full End-to-End 13-Decision Demo & Replay Run
+## 3. Full End-to-End 13-Decision Demo + Meko Restart + YugabyteDB YSQL Proof
 
 Command:
 ```sh
-PYTHONPATH=src python3 -m exception_replay.cli run-demo --reset --json-summary
+YUGABYTE_YSQLSH=/path/to/yugabyte-2026.1.3.2/bin/ysqlsh YUGABYTE_HOST=127.0.0.1 YUGABYTE_PORT=15439 YUGABYTE_SCHEMA=exception_replay_demo \
+  PYTHONPATH=src python3 -m exception_replay.cli run-demo --reset --require-yugabyte --json-summary
 ```
 
-Observed results:
-- **Datapack**: `exception-replay-ops` (`688edb50-0880-45cf-9738-fd918bc68c9f`)
-- **Base Policy KB**: `policies/base-returns-policy.md` indexed (`state=completed`)
-- **v1 Revisions Recorded**:
-  - `EXC-NB-402 v1` (`approved`, `promoted=True`, `sha256=1bcd21219053b4...`)
-  - `EXC-VC-881 v1` (`approved`, `promoted=True`, `sha256=0d8567a796851f...`)
-  - `EXC-BL-310 v1` (`draft_pending_ops`, `promoted=False`, `sha256=553d345a2fddc7...`)
-  - `EXC-TP-220 v1` (`approved`, expired `2026-11-30`, `promoted=True`, `sha256=de61eab213798f...`)
-- **v2 Narrowing Corrections Recorded**:
-  - `EXC-NB-402 v2` (lots `['LOT-2026-Q4-A']`, `approved_by=ops-director-priya`, `promoted=True`, `sha256=cc47d907a59a31...`)
-  - `EXC-VC-881 v2` (lots `['LOT-VC-901']`, `approved_by=ops-director-priya`, `promoted=True`, `sha256=93e777928fdf79...`)
-- **Full Meko Server Restart**: `old_pid=60467` → `new_pid=60573`, `223,963` bytes persisted on disk.
-- **Post-Restart Fresh Run (`DEC-RET-0013`, `SUP-NORTHBAY` / `BRG-4402-SEAL` / `LOT-2026-Q4-B`)**:
-  - Outcome: `STANDARD_POLICY_RETURN` (`fee=15%`, `reason_code=lot_excluded_by_active_revision`, `artifact_sha256=0b39b7468fceb379a9b00386724b3d59a5f50115683e2dd09dcb6dad154aaf79`)
-- **Replay Summary (`batch_id=replay-61d70b5d`)**:
-  - `total_replayed`: `13`
-  - `impacted_count`: `3` (`['DEC-RET-0002', 'DEC-RET-0003', 'DEC-RET-0009']`)
-  - `stale_evidence_count`: `5` (all historical `v1` claims preserved intact with original SHA-256 hashes)
-- **Generated Audit Report Stored in Meko**: `AUDIT-20261211-192516` (`sha256=51548b6cdc010aaa50110be1ce89ac2a84bdba7f4438cef7e95d92a9f66186b2`)
+Observed live results:
+- **Meko datapack**: `exception-replay-ops` (`cc8665e2-dc01-49ac-89e8-a615d2c160f8`), Base Policy KB `state=completed`.
+- **Meko server restart**: `old_pid=74911` → `new_pid=75819`, `224,740` bytes persisted on disk.
+- **Post-restart fresh run (`DEC-RET-0013`, `SUP-NORTHBAY` / `BRG-4402-SEAL` / `LOT-2026-Q4-B`)**:
+  - `outcome=STANDARD_POLICY_RETURN`, `reason_code=lot_excluded_by_active_revision`, `artifact_sha256=7b9bcb627ace28af1adb9ccc6147f419315703113b553262dd473643513ed13b`.
+- **Replay summary (`batch_id=replay-c13d7455`)**:
+  - `total_replayed=13`, `impacted_count=3` (`['DEC-RET-0002', 'DEC-RET-0003', 'DEC-RET-0009']`), `stale_evidence_count=5`.
+- **Generated Audit Report in Meko**: `AUDIT-20261211-194209` (`sha256=a44bbfa9da48abcc9cf32ee7b20f34bcf70bd7baa9ceed2d61d47b625c9912b5`).
+- **YugabyteDB YSQL operational index (`schema=exception_replay_demo`)**:
+  - `revisions_indexed=6`, `decisions_indexed=13`, `replays_indexed=13`, `ops_followup_open=3`.
+  - Standalone `yb-affected --exception-id EXC-NB-402 --below-revision 2` returned `['DEC-RET-0001', 'DEC-RET-0002', 'DEC-RET-0003']` with exact `meko_artifact_sha256` and `meko_conversation_id` pointers.
 
-## 4. Live Meko Hybrid Reranker Scores vs. Typed Policy Rejection Proof
+## 4. Live Meko Hybrid Reranker Scores vs. Deterministic Typed Rejections
 
-Captured from live `AuditReplayAgent.reconstruct_decision_audit(...)`:
-- **`DEC-RET-0002` (Impacted v1 → v2)**:
-  - `EXC-NB-402 v1`: Meko `rerank_score=0.9999` → `superseded_revision` (preserved for audit reconstruction only)
-  - `EXC-NB-402 v2`: Meko `rerank_score=0.9998` → `lot_out_of_scope` (`LOT-2026-Q4-B` excluded from `['LOT-2026-Q4-A']`)
-  - Outcome changed: `APPROVE_EXCEPTION_RETURN` (0% fee) → `STANDARD_POLICY_RETURN` (15% fee)
-- **`DEC-RET-0004` (Near-Match SKU `BRG-4402-OPEN` vs `BRG-4402-SEAL`)**:
-  - `EXC-NB-402 v2`: Meko `rerank_score=0.9998` → rejected as `sku_near_match_mismatch` (`similarity=0.769`)
-- **`DEC-RET-0005` (Similar Unrelated Supplier `SUP-NORTHBAY-IND` vs `SUP-NORTHBAY`)**:
-  - `EXC-NB-402 v2`: Meko `rerank_score=0.9996` → rejected as `supplier_similar_unrelated`
+- **`DEC-RET-0002` (Impacted v1 → v2)**: `EXC-NB-402 v1` (`rerank_score=0.9999`, `superseded_revision`), `EXC-NB-402 v2` (`rerank_score=0.9998`, `lot_out_of_scope`); flipped `APPROVE_EXCEPTION_RETURN` (0% fee) → `STANDARD_POLICY_RETURN` (15% fee).
+- **`DEC-RET-0004` (Near-Match SKU `BRG-4402-OPEN`)**: `EXC-NB-402 v2` (`rerank_score=0.9998`) → rejected as `sku_near_match_mismatch`.
+- **`DEC-RET-0005` (Similar Unrelated Supplier `SUP-NORTHBAY-IND`)**: `EXC-NB-402 v2` (`rerank_score=0.9996`) → rejected as `supplier_similar_unrelated`.
 
 ## 5. Fail-Closed Dependency Failure Proof
 
@@ -70,24 +55,17 @@ Command:
 ```sh
 PYTHONPATH=src python3 -m exception_replay.cli test-fault --decision-id DEC-RET-FAULT-01 --closed-port 17799
 ```
+Result: `run_state="DEPENDENCY_FAILED"`, `outcome="HOLD_FOR_REVIEW"`, `applied_exception=null`.
 
-Observed output:
-```json
-{
-  "decision_id": "DEC-RET-FAULT-01",
-  "run_state": "DEPENDENCY_FAILED",
-  "outcome": "HOLD_FOR_REVIEW",
-  "reason_code": "meko_dependency_failure_fail_closed",
-  "applied_exception": null,
-  "dependency_error": "Meko MCP unreachable at http://127.0.0.1:17799/mcp: <urlopen error [Errno 61] Connection refused>"
-}
-```
-
-## 6. Automated Test Suite Results
+## 6. Automated Test Suite (10 / 10 Passing)
 
 Command:
 ```sh
-python3 -m unittest tests/test_exception_replay.py -v
+YUGABYTE_YSQLSH=/path/to/yugabyte-2026.1.3.2/bin/ysqlsh YUGABYTE_HOST=127.0.0.1 YUGABYTE_PORT=15439 YUGABYTE_TEST_SCHEMA=exception_replay_test \
+  python3 -m unittest tests/test_exception_replay.py -v
 ```
 
-Result: **4 / 4 tests passed (`OK`) in 7.161s**, covering unit policy rules, live Meko reload, live Meko restart, stale/superseded evidence preservation, near-match rejections, live Operator UI HTTP endpoints (`/`, `/api/snapshot`, `/api/decision/DEC-RET-0002`), and fail-closed dependency fault handling.
+Result: **Ran 10 tests in 10.387s — OK**:
+- Policy regression tests: unpromoted/unattributed approval hold, effective `v2` revocation retiring `v1` without fallback, pre-effective future `v2` not hiding live `v1`, contradictory duplicate revision hold, `v2` lot narrowing, near-match SKU/supplier rejection, missing/ambiguous/draft/expired/conflicting checks.
+- Live Meko integration test: 13/3/5 gate, Meko server restart, post-restart `v2` enforcement, newly effective `v3` expansion restoring `DEC-RET-0002` (0% fee under `v3`) while preserving `v1` artifact, hardened Operator UI (HTTP 415/403/400 + zero `onclick=`), and fail-closed fault check.
+- Live YugabyteDB YSQL integration tests (2): schema creation, snapshot sync, SQL affected-decision query, durable `mark_reconciled` transition, and two-batch `DISTINCT ON (decision_id)` live queue deduplication (preserving both historical replay batches while clearing resolved `DEC-RET-0002` and keeping today's follow-up queue at 3).

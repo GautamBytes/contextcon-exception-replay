@@ -2,12 +2,13 @@
 
 Semantic search (Meko `memory_search` / `context_search`) surfaces candidates and
 provides retrieval scores for auditability, but ONLY strict typed matching over
-immutable SHA-256-verified approved exception revisions controls outcomes.
+immutable SHA-256-verified, promoted, human-approved, effective revisions controls outcomes.
 """
 
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
@@ -39,11 +40,14 @@ class LoadedRevision:
     meko_search_score: float | None = None
 
 
-def _parse_iso(ts: str) -> datetime | None:
-    if not ts:
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts or not isinstance(ts, str):
         return None
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
     except ValueError:
         return None
 
@@ -83,19 +87,109 @@ def validate_intake_evidence(request: ReturnRequest) -> tuple[bool, str | None, 
     return True, None, "Intake evidence complete and unambiguous."
 
 
+def verify_approved_publication(item: LoadedRevision) -> tuple[bool, str | None]:
+    """Require verified promotion, approver metadata, and valid approval timestamp."""
+    rev = item.revision
+    if rev.approval_status != ApprovalStatus.APPROVED.value:
+        return False, "not_approved"
+    if not item.promoted:
+        return False, "unpromoted_approved_revision"
+    if not (rev.approved_by and rev.approved_by.strip()):
+        return False, "missing_approver_metadata"
+    if _parse_iso(rev.approved_at) is None:
+        return False, "missing_or_invalid_approved_at"
+    if not item.artifact_sha256 or not item.artifact_sha256.strip():
+        return False, "missing_artifact_sha256"
+    if rev.effective_from and _parse_iso(rev.effective_from) is None:
+        return False, "invalid_effective_from"
+    if rev.effective_until and _parse_iso(rev.effective_until) is None:
+        return False, "invalid_effective_until"
+    return True, None
+
+
+def find_contradictory_revision_keys(
+    revisions: Iterable[LoadedRevision],
+) -> set[tuple[str, int]]:
+    """Detect duplicate (exception_id, revision) pairs with conflicting artifact hashes or fields."""
+    hashes_by_key: dict[tuple[str, int], set[str]] = defaultdict(set)
+    fingerprints_by_key: dict[tuple[str, int], set[tuple[object, ...]]] = defaultdict(set)
+    for item in revisions:
+        rev = item.revision
+        key = (rev.exception_id, rev.revision)
+        hashes_by_key[key].add(item.artifact_sha256.strip())
+        fingerprints_by_key[key].add(
+            (
+                rev.supplier_id.strip().upper(),
+                rev.sku.strip().upper(),
+                tuple(sorted(x.strip().upper() for x in rev.lot_scope)),
+                rev.approval_status,
+                rev.action,
+                rev.restocking_fee_pct,
+                rev.return_window_days,
+                rev.effective_from,
+                rev.effective_until,
+                rev.approved_by,
+            )
+        )
+    return {
+        k
+        for k in hashes_by_key
+        if len(hashes_by_key[k]) > 1 or len(fingerprints_by_key[k]) > 1
+    }
+
+
+def _is_effective_at(rev: SupplierExceptionRevision, eval_dt: datetime) -> bool:
+    eff_from = _parse_iso(rev.effective_from)
+    if eff_from is not None and eval_dt < eff_from:
+        return False
+    return True
+
+
+def effective_governing_revisions(
+    revisions: Iterable[LoadedRevision],
+    *,
+    evaluated_at: str | None = None,
+) -> dict[str, LoadedRevision]:
+    """Return the highest-numbered effective governing revision (verified approved or revoked) per exception_id.
+
+    - Pre-effective revisions (`effective_from > eval_dt`) do NOT supersede still-effective older revisions.
+    - Effective revocations (`approval_status == 'revoked'` and `effective_from <= eval_dt`) DO govern and
+      retire older approvals without falling back to them.
+    - Unpromoted or incomplete 'approved' publications and contradictory duplicate revisions NEVER govern as active.
+    """
+    eval_dt = _parse_iso(evaluated_at) or datetime.now(timezone.utc)
+    rev_list = list(revisions)
+    contradictory = find_contradictory_revision_keys(rev_list)
+
+    governing: dict[str, LoadedRevision] = {}
+    for item in rev_list:
+        rev = item.revision
+        if (rev.exception_id, rev.revision) in contradictory:
+            continue
+        if not _is_effective_at(rev, eval_dt):
+            continue
+        is_valid_approved, _ = verify_approved_publication(item)
+        is_effective_revocation = rev.approval_status == ApprovalStatus.REVOKED.value
+        if not (is_valid_approved or is_effective_revocation):
+            continue
+        prev = governing.get(rev.exception_id)
+        if prev is None or rev.revision > prev.revision.revision:
+            governing[rev.exception_id] = item
+    return governing
+
+
 def latest_approved_revisions_by_exception(
     revisions: Iterable[LoadedRevision],
+    *,
+    evaluated_at: str | None = None,
 ) -> dict[str, LoadedRevision]:
-    """Return the highest-numbered APPROVED revision for each exception_id."""
-    latest: dict[str, LoadedRevision] = {}
-    for item in revisions:
-        if item.revision.approval_status != ApprovalStatus.APPROVED.value:
-            continue
-        eid = item.revision.exception_id
-        prev = latest.get(eid)
-        if prev is None or item.revision.revision > prev.revision.revision:
-            latest[eid] = item
-    return latest
+    """Return the currently governing verified-approved revision per exception_id (excluding revoked ones)."""
+    governing = effective_governing_revisions(revisions, evaluated_at=evaluated_at)
+    return {
+        eid: item
+        for eid, item in governing.items()
+        if item.revision.approval_status == ApprovalStatus.APPROVED.value
+    }
 
 
 def evaluate_return_policy(
@@ -106,16 +200,14 @@ def evaluate_return_policy(
 ) -> PolicyEvaluationResult:
     """Strictly evaluate a ReturnRequest against verified immutable revisions from Meko."""
     eval_dt = _parse_iso(evaluated_at) or datetime.now(timezone.utc)
-    latest_approved = latest_approved_revisions_by_exception(loaded_revisions)
+    contradictory_keys = find_contradictory_revision_keys(loaded_revisions)
+    governing = effective_governing_revisions(loaded_revisions, evaluated_at=evaluated_at)
 
-    # First check evidence completeness (fail-closed)
+    # 1. Fail-closed check for intake evidence completeness
     valid, err_code, err_detail = validate_intake_evidence(request)
     if not valid:
         candidates = _annotate_all_candidates(
-            request=request,
             loaded_revisions=loaded_revisions,
-            latest_approved=latest_approved,
-            eval_dt=eval_dt,
             force_rejection=("intake_evidence_incomplete", err_detail),
         )
         return PolicyEvaluationResult(
@@ -139,14 +231,17 @@ def evaluate_return_policy(
     candidates: list[CandidateEvaluation] = []
     matched_active: list[LoadedRevision] = []
     matched_unapproved_drafts: list[LoadedRevision] = []
+    matched_incomplete_publications: list[tuple[LoadedRevision, str]] = []
+    matched_contradictory: list[LoadedRevision] = []
+    matched_revoked: list[LoadedRevision] = []
 
-    # Sort deterministically: highest exception_id/revision order, with scored candidates first
     ordered = sorted(
         loaded_revisions,
         key=lambda x: (
             -(x.meko_search_score if x.meko_search_score is not None else -1.0),
             x.revision.exception_id,
             -x.revision.revision,
+            x.artifact_sha256,
         ),
     )
 
@@ -155,9 +250,11 @@ def evaluate_return_policy(
         cand_supplier = rev.supplier_id.strip().upper()
         cand_sku = rev.sku.strip().upper()
         cand_lots = [lt.strip().upper() for lt in rev.lot_scope]
-        latest = latest_approved.get(rev.exception_id)
+        exact_supplier_sku = cand_supplier == req_supplier and cand_sku == req_sku
+        exact_part_lot = exact_supplier_sku and req_lot in cand_lots
+        gov = governing.get(rev.exception_id)
 
-        # Compute near-match notes for audit clarity
+        # Near-match diagnostics for audit clarity
         near_note: str | None = None
         req_first_tok = (request.supplier_name.split() or [""])[0].upper()
         cand_first_tok = (rev.supplier_name.split() or [""])[0].upper()
@@ -176,8 +273,61 @@ def evaluate_return_policy(
                 f"(string similarity={_similarity(cand_sku, req_sku)})"
             )
 
-        # 1. Check approval status
+        # Check A: Contradictory duplicate (exception_id, revision) with conflicting content/hash
+        if (rev.exception_id, rev.revision) in contradictory_keys:
+            if exact_supplier_sku:
+                matched_contradictory.append(item)
+            candidates.append(
+                CandidateEvaluation(
+                    exception_id=rev.exception_id,
+                    revision=rev.revision,
+                    supplier_id=rev.supplier_id,
+                    sku=rev.sku,
+                    lot_scope=rev.lot_scope,
+                    approval_status=rev.approval_status,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="contradictory_duplicate_revision",
+                    rejection_detail=(
+                        f"Contradictory duplicate artifacts detected for {rev.exception_id} v{rev.revision}; "
+                        "cannot authorize exception deterministically."
+                    ),
+                    near_match_note=near_note,
+                )
+            )
+            continue
+
+        # Check B: Pre-effective revisions (effective_from > eval_dt) never apply and never hide older v1
+        eff_from = _parse_iso(rev.effective_from)
+        if eff_from is not None and eval_dt < eff_from:
+            candidates.append(
+                CandidateEvaluation(
+                    exception_id=rev.exception_id,
+                    revision=rev.revision,
+                    supplier_id=rev.supplier_id,
+                    sku=rev.sku,
+                    lot_scope=rev.lot_scope,
+                    approval_status=rev.approval_status,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code="not_yet_effective",
+                    rejection_detail=(
+                        f"{rev.exception_id} v{rev.revision} ({rev.approval_status}) is scheduled for "
+                        f"{rev.effective_from} (after evaluation time {evaluated_at}); does not retire earlier live revision."
+                    ),
+                    near_match_note=near_note,
+                )
+            )
+            continue
+
+        # Check C: Effective revocation
         if rev.approval_status == ApprovalStatus.REVOKED.value:
+            if exact_supplier_sku:
+                matched_revoked.append(item)
             candidates.append(
                 CandidateEvaluation(
                     exception_id=rev.exception_id,
@@ -191,15 +341,18 @@ def evaluate_return_policy(
                     meko_search_score=item.meko_search_score,
                     matched=False,
                     rejection_code="revoked_revision",
-                    rejection_detail=f"{rev.exception_id} v{rev.revision} was revoked and cannot apply.",
+                    rejection_detail=(
+                        f"{rev.exception_id} v{rev.revision} revoked this exception effective {rev.effective_from or 'immediately'}; "
+                        "cannot apply or fall back to older approval."
+                    ),
                     near_match_note=near_note,
                 )
             )
             continue
 
+        # Check D: Draft / non-approved status
         if rev.approval_status != ApprovalStatus.APPROVED.value:
-            exact_part_hit = cand_supplier == req_supplier and cand_sku == req_sku and req_lot in cand_lots
-            if exact_part_hit:
+            if exact_part_lot:
                 matched_unapproved_drafts.append(item)
             candidates.append(
                 CandidateEvaluation(
@@ -223,8 +376,11 @@ def evaluate_return_policy(
             )
             continue
 
-        # 2. Check superseded status (historical v1 preserved for audit, never applied once v2 approved)
-        if latest is not None and rev.revision < latest.revision.revision:
+        # Check E: Verified promotion + approver metadata required for any APPROVED revision
+        pub_ok, pub_err = verify_approved_publication(item)
+        if not pub_ok:
+            if exact_supplier_sku:
+                matched_incomplete_publications.append((item, pub_err or "incomplete_publication"))
             candidates.append(
                 CandidateEvaluation(
                     exception_id=rev.exception_id,
@@ -237,17 +393,52 @@ def evaluate_return_policy(
                     memory_id=item.memory_id,
                     meko_search_score=item.meko_search_score,
                     matched=False,
-                    rejection_code="superseded_revision",
+                    rejection_code=pub_err or "incomplete_publication",
                     rejection_detail=(
-                        f"{rev.exception_id} v{rev.revision} is superseded by approved "
-                        f"v{latest.revision.revision} (preserved in Meko for audit reconstruction only)."
+                        f"{rev.exception_id} v{rev.revision} marked 'approved' failed publication trust check "
+                        f"({pub_err}): verified promotion and approver metadata are required."
                     ),
                     near_match_note=near_note,
                 )
             )
             continue
 
-        # 3. Exact supplier_id check
+        # Check F: Superseded by a higher effective governing revision (approved OR revoked)
+        if gov is not None and rev.revision < gov.revision.revision:
+            if gov.revision.approval_status == ApprovalStatus.REVOKED.value:
+                if exact_part_lot:
+                    matched_revoked.append(gov)
+                rej_code = "superseded_by_revocation"
+                rej_detail = (
+                    f"{rev.exception_id} v{rev.revision} was retired by effective revocation "
+                    f"v{gov.revision.revision} (preserved in Meko for audit reconstruction only; no fallback)."
+                )
+            else:
+                rej_code = "superseded_revision"
+                rej_detail = (
+                    f"{rev.exception_id} v{rev.revision} is superseded by effective approved "
+                    f"v{gov.revision.revision} (preserved in Meko for audit reconstruction only)."
+                )
+            candidates.append(
+                CandidateEvaluation(
+                    exception_id=rev.exception_id,
+                    revision=rev.revision,
+                    supplier_id=rev.supplier_id,
+                    sku=rev.sku,
+                    lot_scope=rev.lot_scope,
+                    approval_status=rev.approval_status,
+                    artifact_sha256=item.artifact_sha256,
+                    memory_id=item.memory_id,
+                    meko_search_score=item.meko_search_score,
+                    matched=False,
+                    rejection_code=rej_code,
+                    rejection_detail=rej_detail,
+                    near_match_note=near_note,
+                )
+            )
+            continue
+
+        # Check G: Exact supplier_id match
         if cand_supplier != req_supplier:
             code = "supplier_similar_unrelated" if near_note else "supplier_mismatch"
             detail = (
@@ -274,7 +465,7 @@ def evaluate_return_policy(
             )
             continue
 
-        # 4. Exact SKU check
+        # Check H: Exact SKU match
         if cand_sku != req_sku:
             code = "sku_near_match_mismatch" if near_note else "sku_mismatch"
             detail = (
@@ -301,7 +492,7 @@ def evaluate_return_policy(
             )
             continue
 
-        # 5. Exact lot_scope membership check
+        # Check I: Exact lot_scope membership
         if req_lot not in cand_lots:
             candidates.append(
                 CandidateEvaluation(
@@ -325,9 +516,8 @@ def evaluate_return_policy(
             )
             continue
 
-        # 6. Effective window check
+        # Check J: Expiry window
         eff_until = _parse_iso(rev.effective_until)
-        eff_from = _parse_iso(rev.effective_from)
         if eff_until is not None and eval_dt > eff_until:
             candidates.append(
                 CandidateEvaluation(
@@ -350,27 +540,8 @@ def evaluate_return_policy(
                 )
             )
             continue
-        if eff_from is not None and eval_dt < eff_from:
-            candidates.append(
-                CandidateEvaluation(
-                    exception_id=rev.exception_id,
-                    revision=rev.revision,
-                    supplier_id=rev.supplier_id,
-                    sku=rev.sku,
-                    lot_scope=rev.lot_scope,
-                    approval_status=rev.approval_status,
-                    artifact_sha256=item.artifact_sha256,
-                    memory_id=item.memory_id,
-                    meko_search_score=item.meko_search_score,
-                    matched=False,
-                    rejection_code="not_yet_effective",
-                    rejection_detail=f"{rev.exception_id} v{rev.revision} is not effective until {rev.effective_from}.",
-                    near_match_note=None,
-                )
-            )
-            continue
 
-        # Exact active approved match!
+        # Exact active, verified, promoted, effective approved match!
         matched_active.append(item)
         candidates.append(
             CandidateEvaluation(
@@ -386,14 +557,54 @@ def evaluate_return_policy(
                 matched=True,
                 rejection_code=None,
                 rejection_detail=(
-                    f"MATCHED active approved {rev.exception_id} v{rev.revision} "
+                    f"MATCHED active promoted {rev.exception_id} v{rev.revision} "
                     f"(approved by {rev.approved_by}, bulletin {rev.bulletin_ref})."
                 ),
                 near_match_note=None,
             )
         )
 
-    # Outcome determination (deterministic & fail-closed)
+    # Fail-closed holds take precedence over authorizing an exception if integrity/trust checks failed
+    if matched_contradictory:
+        bad_ids = sorted({f"{m.revision.exception_id} v{m.revision.revision}" for m in matched_contradictory})
+        return PolicyEvaluationResult(
+            outcome=DecisionOutcome.HOLD_FOR_REVIEW.value,
+            restocking_fee_pct=BASE_RESTOCKING_FEE_PCT,
+            return_window_days=BASE_RETURN_WINDOW_DAYS,
+            reason_code="contradictory_duplicate_revision",
+            summary=(
+                f"Contradictory duplicate revisions detected for {', '.join(bad_ids)} covering "
+                f"{request.supplier_id} / {request.sku}; holding fail-closed for human review."
+            ),
+            applied_exception_id=None,
+            applied_revision=None,
+            applied_artifact_sha256=None,
+            applied_memory_id=None,
+            applied_approved_by=None,
+            candidates=candidates,
+        )
+
+    if matched_incomplete_publications:
+        bad_item, bad_reason = matched_incomplete_publications[0]
+        bad_rev = bad_item.revision
+        return PolicyEvaluationResult(
+            outcome=DecisionOutcome.HOLD_FOR_REVIEW.value,
+            restocking_fee_pct=BASE_RESTOCKING_FEE_PCT,
+            return_window_days=BASE_RETURN_WINDOW_DAYS,
+            reason_code="incomplete_exception_publication",
+            summary=(
+                f"{bad_rev.exception_id} v{bad_rev.revision} for {bad_rev.supplier_id} / {bad_rev.sku} "
+                f"failed publication trust check ({bad_reason}); holding fail-closed for human review "
+                "instead of authorizing an unpromoted or unattributed revision."
+            ),
+            applied_exception_id=None,
+            applied_revision=None,
+            applied_artifact_sha256=None,
+            applied_memory_id=None,
+            applied_approved_by=None,
+            candidates=candidates,
+        )
+
     if len(matched_active) > 1:
         ids = [f"{m.revision.exception_id} v{m.revision.revision}" for m in matched_active]
         return PolicyEvaluationResult(
@@ -451,7 +662,26 @@ def evaluate_return_policy(
             candidates=candidates,
         )
 
-    # Determine most informative fallback reason code from rejected candidates
+    if matched_revoked:
+        revk = matched_revoked[0].revision
+        return PolicyEvaluationResult(
+            outcome=DecisionOutcome.STANDARD_POLICY_RETURN.value,
+            restocking_fee_pct=BASE_RESTOCKING_FEE_PCT,
+            return_window_days=BASE_RETURN_WINDOW_DAYS,
+            reason_code="matching_exception_revoked",
+            summary=(
+                f"{revk.exception_id} was revoked by v{revk.revision} ({revk.bulletin_ref}); "
+                "older approvals are retired without fallback. Falling back to Base Policy BP-2026-04 "
+                f"({BASE_RESTOCKING_FEE_PCT}% restocking fee, {BASE_RETURN_WINDOW_DAYS}-day window)."
+            ),
+            applied_exception_id=None,
+            applied_revision=None,
+            applied_artifact_sha256=None,
+            applied_memory_id=None,
+            applied_approved_by=None,
+            candidates=candidates,
+        )
+
     rejection_priority = [
         ("lot_out_of_scope", "lot_excluded_by_active_revision"),
         ("expired_revision", "matching_exception_expired"),
@@ -491,10 +721,7 @@ def evaluate_return_policy(
 
 def _annotate_all_candidates(
     *,
-    request: ReturnRequest,
     loaded_revisions: list[LoadedRevision],
-    latest_approved: dict[str, LoadedRevision],
-    eval_dt: datetime,
     force_rejection: tuple[str, str],
 ) -> list[CandidateEvaluation]:
     code, detail = force_rejection
