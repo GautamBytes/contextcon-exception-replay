@@ -1,0 +1,2066 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Get Artifact"
+    },
+    "description": "Read back a file kept with artifact_put, by its content_hash. The bytes come back as content_base64.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "content_hash": {
+          "description": "The SHA-256 artifact_put returned.",
+          "type": "string"
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        }
+      },
+      "required": [
+        "content_hash",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "artifact_get",
+    "title": "Get Artifact"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Save Artifact"
+    },
+    "description": "Keep a file (a report, a design, an export) in the datapack, up to 5 MiB. The same bytes are kept once; artifact_get reads it back by the content_hash this returns.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "content_base64": {
+          "description": "Its bytes, base64.",
+          "type": "string"
+        },
+        "content_type": {
+          "description": "Its MIME type, such as text/html.",
+          "type": "string"
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "filename": {
+          "description": "Its name, with its extension.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "filename",
+        "content_base64",
+        "content_type",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "artifact_put",
+    "title": "Save Artifact"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Context Search"
+    },
+    "description": "Find what Meko knows about something: searches memories, the knowledge base (uploaded files and promoted memories) and past conversations at once, and returns each source's results in its own bucket. Start here for any \"what do we know about...\" question. A bucket is null when it wasn't searched, empty when nothing matched.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "force_source": {
+          "default": "auto",
+          "description": "auto searches every source; conversation, memory or knowledge_base searches only that one.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 10,
+          "description": "The most results per source.",
+          "type": "integer"
+        },
+        "query": {
+          "description": "What to find, in plain language.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "context_search",
+    "title": "Context Search"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Add Message"
+    },
+    "description": "Add one turn to a conversation: what the user said (input) and what you answered (output). A turn with the same seed is stored once.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation's id.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "input": {
+          "description": "The user's prompt.",
+          "type": "string"
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A JSON object, as a string, to keep with it."
+        },
+        "output": {
+          "description": "Your answer.",
+          "type": "string"
+        },
+        "plan": {
+          "description": "The 2-4 steps you took, one sentence each.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A sentence or three on why you answered so."
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A stable string for the turn: the same seed is the same turn."
+        }
+      },
+      "required": [
+        "conversation_id",
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "name": "conversation_add_message",
+    "title": "Add Message"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Create Conversation"
+    },
+    "description": "Start a conversation to store a chat in, then add each turn with conversation_add_message. The same session_id always gives the same conversation, so calling this again for a session reconnects it.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A JSON object, as a string, to keep with it."
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Kept with the conversation."
+        },
+        "session_id": {
+          "default": "",
+          "description": "Your own stable id for the session: the same one reconnects the same conversation.",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A title for people to recognize it by."
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "conversation_create",
+    "title": "Create Conversation"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Delete Conversation"
+    },
+    "description": "Delete a conversation and its turns for good. Only the agent that created it can.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation's id.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        }
+      },
+      "required": [
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "conversation_delete",
+    "title": "Delete Conversation"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Get Conversation"
+    },
+    "description": "Get a conversation, and with include_messages its turns, oldest first.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation's id.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "include_messages": {
+          "default": false,
+          "description": "Include its turns.",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 100,
+          "description": "The most turns to return.",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Turns to skip.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "conversation_get",
+    "title": "Get Conversation"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "List Conversations"
+    },
+    "description": "List a datapack's conversations, most recently updated first.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to, if any.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "limit": {
+          "default": 20,
+          "description": "The most conversations to return (200 at most).",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Conversations to skip.",
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "conversation_list",
+    "title": "List Conversations"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Update Conversation"
+    },
+    "description": "Change a conversation's title or metadata. Only the agent that created it can.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation's id.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "New metadata: a JSON object, as a string."
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new title."
+        }
+      },
+      "required": [
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "conversation_update",
+    "title": "Update Conversation"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Create Datapack"
+    },
+    "description": "Create a datapack: a separate space of memories, conversations and files.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "folder_id": {
+          "default": "",
+          "description": "A project folder to file it in (project_describe finds the id), checked before the datapack is made; blank leaves it Unfiled.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name: 3 to 60 characters, unique.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "datapack_create",
+    "title": "Create Datapack"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Delete Datapack"
+    },
+    "description": "Delete a datapack and everything in it, for good.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "description": "The datapack's UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "datapack_id"
+      ],
+      "type": "object"
+    },
+    "name": "datapack_delete",
+    "title": "Delete Datapack"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Describe Datapack"
+    },
+    "description": "Describe a datapack and count what it holds: memories, learnings (memories waiting to be kept or promoted), collective memories and conversations, and say where it's filed: project, folder and path (project/folder), each null when it's Unfiled.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "default": "",
+          "description": "The datapack's UUID; blank for the default.",
+          "type": "string"
+        },
+        "include_status": {
+          "default": false,
+          "description": "Also report its status.",
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "datapack_describe",
+    "title": "Describe Datapack"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "List Datapacks"
+    },
+    "description": "List every datapack: Meko's separate spaces of memories, conversations and files.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "limit": {
+          "default": 0,
+          "description": "The most datapacks to return; 0 for all.",
+          "type": "integer"
+        },
+        "query": {
+          "default": "",
+          "description": "Only datapacks whose name contains this.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "datapack_list",
+    "title": "List Datapacks"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Datapack Metrics"
+    },
+    "description": "A datapack's context metrics, as the web UI's Overview shows them: context size (the tokens its knowledge base, memories and conversations hold), context efficiency (the tokens context_search sent, against sending the whole knowledge base) and context relevance (the share of search results scoring 0.5 or more). Without datapack_id it measures the default datapack: ask the user which datapack they mean (datapack_list shows them) and tell them when you use the default.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "days": {
+          "default": 0,
+          "description": "Measure the searches of the last this many days; 0 for all the call log keeps (90).",
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "datapack_metrics",
+    "title": "Datapack Metrics"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Search Datapacks"
+    },
+    "description": "Find datapacks by name, a page at a time.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "cursor": {
+          "default": "",
+          "description": "next_cursor from the page before.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "grant": {
+          "default": "",
+          "description": "owner, shared or blank for both.",
+          "type": "string"
+        },
+        "include_total": {
+          "default": false,
+          "description": "Also count every match.",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 20,
+          "description": "The most to return (1 to 100).",
+          "type": "integer"
+        },
+        "name": {
+          "default": "",
+          "description": "The exact name.",
+          "type": "string"
+        },
+        "query": {
+          "default": "",
+          "description": "Text the name contains (200 characters at most).",
+          "type": "string"
+        },
+        "sort": {
+          "default": "created",
+          "description": "created (newest first) or name.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "datapack_search",
+    "title": "Search Datapacks"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Update Datapack"
+    },
+    "description": "Rename a datapack, change its description, or opt it out of conversation search (or back in). A blank value leaves that field as it is.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "conversation_search_opt_out": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "True stops new turns from being searchable; false makes them searchable again."
+        },
+        "datapack_id": {
+          "description": "The datapack's UUID.",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new description."
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new name."
+        }
+      },
+      "required": [
+        "datapack_id"
+      ],
+      "type": "object"
+    },
+    "name": "datapack_update",
+    "title": "Update Datapack"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Delete Knowledge File"
+    },
+    "description": "Delete a file from the datapack's knowledge base, with its chunks and its bytes, by its document_id. A file still being indexed can't be deleted yet. Search hits carry no filename.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "document_id": {
+          "description": "The file's id (UUID).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "knowledgebase_delete_document",
+    "title": "Delete Knowledge File"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Knowledge File Status"
+    },
+    "description": "How an uploaded file is doing: state is awaiting_upload, indexing, completed (searchable) or failed (message says why).",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "document_key": {
+          "description": "The key knowledgebase_upload_document returned.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_key",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "knowledgebase_document_status",
+    "title": "Knowledge File Status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Search Knowledge Base"
+    },
+    "description": "Search the datapack's knowledge base: its uploaded files and its promoted memories, by meaning and keywords, reranked by relevance. Results carry chunk_text, document_id, distance, match_type and a 0-1 rerank_score; a promoted memory's metadata_filters has source \"memory\" and its memory_id. Hits carry no filename.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "description": "The datapack (UUID). Blank uses the default datapack.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 10,
+          "description": "Widens the candidates searched; how many results come back depends on how well they match.",
+          "type": "integer"
+        },
+        "query": {
+          "description": "What to find, in plain language.",
+          "type": "string"
+        },
+        "skip_conversation": {
+          "default": false,
+          "description": "Ignored; kept for clients that send it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query",
+        "conversation_id",
+        "datapack_id"
+      ],
+      "type": "object"
+    },
+    "name": "knowledgebase_search",
+    "title": "Search Knowledge Base"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Upload Knowledge File"
+    },
+    "description": "Get a link to upload a file (.pdf, .txt, .text, .md, .csv, .json, .xml, .html, .htm; up to 50 MiB) to the datapack's knowledge base. POST the file there as multipart/form-data: every entry of fields first, then the file as \"file\". The link works once, for 5 minutes. When already_uploaded is true the datapack has these bytes and there's nothing to upload. Then follow it with knowledgebase_document_status and the key.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "content_hash": {
+          "description": "Its SHA-256, 64 hex characters.",
+          "type": "string"
+        },
+        "content_head_base64": {
+          "description": "Its first 3072 bytes (all of it if smaller), base64, to check its type.",
+          "type": "string"
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "filename": {
+          "description": "The file's name, with its extension.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Its exact size in bytes.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "filename",
+        "size",
+        "content_hash",
+        "content_head_base64",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "knowledgebase_upload_document",
+    "title": "Upload Knowledge File"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Upload Local Knowledge File"
+    },
+    "description": "Upload a file on this machine (.pdf, .txt, .text, .md, .csv, .json, .xml, .html, .htm; up to 50 MiB) to the datapack's knowledge base in one call: Meko reads it from path itself, so nothing is encoded or posted. Prefer it to knowledgebase_upload_document for a file on disk. The reply is the file's status (usually indexing); follow it with knowledgebase_document_status and document_key until completed. already_uploaded is true when the datapack already has these bytes.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "path": {
+          "description": "The file's absolute path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "knowledgebase_upload_file",
+    "title": "Upload Local Knowledge File"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Add Memory"
+    },
+    "description": "Save a fact as a memory, word for word. Use it when the user asks to remember something, or for a fact found only in your own output or a tool's result.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "messages": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Instead of text: a JSON array of {role, content} messages, as a string. Each non-system message becomes a memory."
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A JSON object, as a string, to keep with it."
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ignored; kept for clients that send it."
+        },
+        "text": {
+          "description": "The fact to save.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "memory_add",
+    "title": "Add Memory"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Delete Memories"
+    },
+    "description": "Delete every memory one agent saved in the datapack, for good; with run_id, only those saved in that conversation.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only memories saved in this conversation: its 32-hex id."
+        }
+      },
+      "required": [
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "memory_delete_all",
+    "title": "Delete Memories"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Delete Memory"
+    },
+    "description": "Delete one memory for good. agent_id must be the agent that wrote it.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "memory_id": {
+          "description": "The memory's UUID, from the id field of memory_search or memory_get_all.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "memory_delete_by_id",
+    "title": "Delete Memory"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "List Memories"
+    },
+    "description": "List the datapack's 20 newest memories; total says how many it holds. Set promoted to list the memories promoted to the datapack's collective memory instead.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "promoted": {
+          "default": false,
+          "description": "List promoted memories instead.",
+          "type": "boolean"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ignored; kept for clients that send it."
+        }
+      },
+      "required": [
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "memory_get_all",
+    "title": "List Memories"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Get Memory"
+    },
+    "description": "Get one memory by its UUID.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "memory_id": {
+          "description": "The memory's UUID, from the id field of memory_search or memory_get_all.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "memory_get_by_id",
+    "title": "Get Memory"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Promote Memories"
+    },
+    "description": "Promote memories into the datapack's collective memory, shared knowledge every agent of the datapack relies on. Each moves out of the memories: memory search no longer finds it, and memory_get_all with promoted lists it. It can't be undone. Kept memories can't be promoted.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "memory_ids": {
+          "description": "The memories' UUIDs, from the id field of memory_search or memory_get_all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "memory_ids"
+      ],
+      "type": "object"
+    },
+    "name": "memory_promote",
+    "title": "Promote Memories"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Search Memories"
+    },
+    "description": "Search the datapack's memories by meaning, keywords and the names they mention. Memories from every agent are searched. Weak matches (cosine below 0.2) are left out.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "limit": {
+          "default": 10,
+          "description": "The most memories to return.",
+          "type": "integer"
+        },
+        "query": {
+          "description": "What to find, in plain language.",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only memories saved in this conversation (its id)."
+        }
+      },
+      "required": [
+        "query",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "memory_search",
+    "title": "Search Memories"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Update Memory"
+    },
+    "description": "Replace a memory's text. agent_id must be the agent that wrote it.",
+    "inputSchema": {
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is calling: <client>:<project> for a coding agent (claude_code:myrepo), a client name otherwise. Blank is meko_agent."
+        },
+        "conversation_id": {
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The datapack (UUID). Blank uses the default datapack."
+        },
+        "memory_id": {
+          "description": "The memory's UUID, from the id field of memory_search or memory_get_all.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The memory's new text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "memory_id",
+        "text",
+        "conversation_id"
+      ],
+      "type": "object"
+    },
+    "name": "memory_update",
+    "title": "Update Memory"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Add Datapack to Project"
+    },
+    "description": "File a datapack in a project's folder, or move it there: a datapack is in one project at most. To create a datapack in a folder, pass folder_id to datapack_create instead.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "description": "The datapack's UUID.",
+          "type": "string"
+        },
+        "folder_id": {
+          "description": "The folder's UUID. Use project_describe to find it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "datapack_id",
+        "folder_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_add_datapack",
+    "title": "Add Datapack to Project"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Create Project"
+    },
+    "description": "Create a project, with its first folders: one at least. Ask the user what the project is for (the description) and which folders they want first: a folder is one kind or stage of work, and folders don't nest.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "description": "What outcome the project serves.",
+          "type": "string"
+        },
+        "folders": {
+          "description": "The names of its first folders: one at least.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project_name": {
+          "description": "Its name: 2 to 60 characters, no /.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_name"
+      ],
+      "type": "object"
+    },
+    "name": "project_create",
+    "title": "Create Project"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Delete Project"
+    },
+    "description": "Delete a project and its folders. Its datapacks aren't deleted: they become Unfiled and keep working. It can't be undone, so confirm with the user first, naming the project.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "The project's UUID. Use project_list to find it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_delete",
+    "title": "Delete Project"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Describe Project"
+    },
+    "description": "Describe a project: its folders and the datapacks filed in each. This is how to find a folder_id for project_add_datapack or datapack_create.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "The project's UUID. Use project_list to find it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_describe",
+    "title": "Describe Project"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Create Project Folder"
+    },
+    "description": "Add a folder to a project. Ask what belongs in it: its description is what tells a later reader which folder a datapack goes in.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "description": "What belongs in the folder.",
+          "type": "string"
+        },
+        "folder_name": {
+          "description": "Its name, unique in the project.",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "The project's UUID. Use project_list to find it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "folder_name"
+      ],
+      "type": "object"
+    },
+    "name": "project_folder_create",
+    "title": "Create Project Folder"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Delete Project Folder"
+    },
+    "description": "Delete a folder from a project. Its datapacks become Unfiled and keep working: this deletes structure, not content. To delete a datapack, use datapack_delete.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "folder_id": {
+          "description": "The folder's UUID. Use project_describe to find it.",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "The project's UUID. Use project_list to find it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "folder_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_folder_delete",
+    "title": "Delete Project Folder"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Update Project Folder"
+    },
+    "description": "Rename a folder, change its description, or both. Pass only what changes; description=\"\" clears it.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new description."
+        },
+        "folder_id": {
+          "description": "The folder's UUID. Use project_describe to find it.",
+          "type": "string"
+        },
+        "folder_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new name."
+        },
+        "project_id": {
+          "description": "The project's UUID. Use project_list to find it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id",
+        "folder_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_folder_update",
+    "title": "Update Project Folder"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "List Projects"
+    },
+    "description": "List the projects: each groups datapacks that work toward one outcome, in folders. Use it to find a project_id before calling another project tool.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "project_list",
+    "title": "List Projects"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Remove Datapack from Project"
+    },
+    "description": "Take a datapack out of its project, leaving it Unfiled. It isn't deleted, and keeps working.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "datapack_id": {
+          "description": "The datapack's UUID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "datapack_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_remove_datapack",
+    "title": "Remove Datapack from Project"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": true,
+      "title": "Project Stats"
+    },
+    "description": "What a project's datapacks hold in all: searches, conversations, artifacts and knowledge-base files. For its structure, use project_describe.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "The project's UUID. Use project_list to find it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_stats",
+    "title": "Project Stats"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "readOnlyHint": false,
+      "title": "Update Project"
+    },
+    "description": "Rename a project, change its description, or both. Pass only what changes; description=\"\" clears it.",
+    "inputSchema": {
+      "properties": {
+        "conversation_id": {
+          "default": "",
+          "description": "The conversation this call belongs to: the id conversation_create returned.",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new description."
+        },
+        "project_id": {
+          "description": "The project's UUID. Use project_list to find it.",
+          "type": "string"
+        },
+        "project_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The new name."
+        }
+      },
+      "required": [
+        "project_id"
+      ],
+      "type": "object"
+    },
+    "name": "project_update",
+    "title": "Update Project"
+  }
+]

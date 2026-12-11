@@ -1,0 +1,241 @@
+"""Automated unit + live local Meko integration tests for Exception Replay."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from exception_replay.agents import (  # noqa: E402
+    AuditReplayAgent,
+    ReturnsEvaluatorAgent,
+    ReturnsIntakeAgent,
+    SupplierPolicyStewardAgent,
+)
+from exception_replay.meko_client import (  # noqa: E402
+    MekoMCPClient,
+    ensure_meko_running,
+    restart_meko,
+)
+from exception_replay.models import (  # noqa: E402
+    ApprovalStatus,
+    DecisionOutcome,
+    ReplayDeltaStatus,
+    ReturnRequest,
+    RunState,
+    SupplierExceptionRevision,
+)
+from exception_replay.policy import LoadedRevision, evaluate_return_policy  # noqa: E402
+from exception_replay.scenarios import (  # noqa: E402
+    corrective_v2_revisions,
+    initial_return_requests,
+    initial_v1_revisions,
+    post_restart_v2_request,
+)
+from exception_replay.web_ui import create_server  # noqa: E402
+
+
+class PolicyUnitTests(unittest.TestCase):
+    def _wrap(self, rev: SupplierExceptionRevision, sha: str) -> LoadedRevision:
+        return LoadedRevision(
+            revision=rev,
+            artifact_sha256=sha,
+            memory_id=f"mem-{rev.exception_id}-v{rev.revision}",
+            conversation_id=f"conv-{rev.exception_id}-v{rev.revision}",
+            promoted=rev.approval_status == ApprovalStatus.APPROVED.value,
+            meko_search_score=0.78,
+        )
+
+    def test_v2_supersedes_v1_and_narrows_lot_scope(self) -> None:
+        v1 = initial_v1_revisions()[0]  # EXC-NB-402 v1 (lots A, B, C)
+        v2 = corrective_v2_revisions()[0]  # EXC-NB-402 v2 (lot A only)
+        loaded = [self._wrap(v1, "sha-v1"), self._wrap(v2, "sha-v2")]
+
+        req_b = initial_return_requests()[1]  # LOT-2026-Q4-B
+        res = evaluate_return_policy(req_b, loaded, evaluated_at="2026-12-11T09:00:00Z")
+        self.assertEqual(res.outcome, DecisionOutcome.STANDARD_POLICY_RETURN.value)
+        self.assertEqual(res.reason_code, "lot_excluded_by_active_revision")
+        self.assertIsNone(res.applied_exception_id)
+        sup_cand = next(c for c in res.candidates if c.revision == 1)
+        self.assertEqual(sup_cand.rejection_code, "superseded_revision")
+
+    def test_near_match_sku_and_similar_supplier_rejected(self) -> None:
+        v1 = initial_v1_revisions()[0]
+        loaded = [self._wrap(v1, "sha-v1")]
+
+        req_near = initial_return_requests()[3]  # BRG-4402-OPEN
+        res_near = evaluate_return_policy(req_near, loaded, evaluated_at="2026-12-09T17:00:00Z")
+        self.assertEqual(res_near.outcome, DecisionOutcome.STANDARD_POLICY_RETURN.value)
+        self.assertEqual(res_near.reason_code, "sku_near_match_not_covered")
+
+        req_sup = initial_return_requests()[4]  # SUP-NORTHBAY-IND
+        res_sup = evaluate_return_policy(req_sup, loaded, evaluated_at="2026-12-09T17:00:00Z")
+        self.assertEqual(res_sup.outcome, DecisionOutcome.STANDARD_POLICY_RETURN.value)
+        self.assertEqual(res_sup.reason_code, "unrelated_similar_supplier")
+
+    def test_missing_ambiguous_unapproved_and_conflicting_hold(self) -> None:
+        revs = [self._wrap(r, f"sha-{r.exception_id}") for r in initial_v1_revisions()]
+
+        # Missing lot -> HOLD
+        res_missing = evaluate_return_policy(initial_return_requests()[5], revs, evaluated_at="2026-12-09T17:00:00Z")
+        self.assertEqual(res_missing.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(res_missing.reason_code, "missing_lot_code")
+
+        # Ambiguous mixed lot -> HOLD
+        res_ambig = evaluate_return_policy(initial_return_requests()[6], revs, evaluated_at="2026-12-09T17:00:00Z")
+        self.assertEqual(res_ambig.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(res_ambig.reason_code, "ambiguous_lot_code")
+
+        # Unapproved draft -> HOLD
+        res_draft = evaluate_return_policy(initial_return_requests()[10], revs, evaluated_at="2026-12-09T17:00:00Z")
+        self.assertEqual(res_draft.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(res_draft.reason_code, "unapproved_exception_pending_steward")
+
+        # Expired -> STANDARD_POLICY_RETURN
+        res_exp = evaluate_return_policy(initial_return_requests()[11], revs, evaluated_at="2026-12-09T17:00:00Z")
+        self.assertEqual(res_exp.outcome, DecisionOutcome.STANDARD_POLICY_RETURN.value)
+        self.assertEqual(res_exp.reason_code, "matching_exception_expired")
+
+        # Conflicting active exceptions -> HOLD
+        dup = SupplierExceptionRevision(**{**initial_v1_revisions()[0].to_dict(), "exception_id": "EXC-NB-999"})
+        res_conflict = evaluate_return_policy(
+            initial_return_requests()[0],
+            [self._wrap(initial_v1_revisions()[0], "sha-1"), self._wrap(dup, "sha-2")],
+            evaluated_at="2026-12-09T17:00:00Z",
+        )
+        self.assertEqual(res_conflict.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(res_conflict.reason_code, "conflicting_active_exceptions")
+
+
+class LiveMekoIntegrationTests(unittest.TestCase):
+    TEST_DATAPACK = "exception-replay-pytest-dp"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        ensure_meko_running()
+        c = MekoMCPClient("test-cleanup-pre")
+        c.initialize()
+        c.delete_datapack_if_exists(cls.TEST_DATAPACK)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        ensure_meko_running()
+        c = MekoMCPClient("test-cleanup-post")
+        c.initialize()
+        c.delete_datapack_if_exists(cls.TEST_DATAPACK)
+
+    def test_end_to_end_reload_restart_stale_near_match_ui_and_fault(self) -> None:
+        dp = self.TEST_DATAPACK
+        steward = SupplierPolicyStewardAgent(datapack_name=dp)
+        intake = ReturnsIntakeAgent(datapack_name=dp)
+        evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
+
+        # 1. Upload base policy KB + record v1 revisions
+        kb = steward.upload_base_policy(ROOT / "policies" / "base-returns-policy.md")
+        self.assertTrue(kb["datapack_id"])
+        for rev in initial_v1_revisions():
+            r = steward.record_exception_revision(rev)
+            if rev.approval_status == ApprovalStatus.APPROVED.value:
+                self.assertTrue(r["promoted"])
+            else:
+                self.assertFalse(r["promoted"])
+
+        # 2. Capture & evaluate all 12 synthetic requests under v1
+        v1_decision_shas: dict[str, str] = {}
+        for req in initial_return_requests():
+            intake.capture_intake(req)
+            dec = evaluator.evaluate_decision(req.decision_id, evaluated_at="2026-12-09T17:00:00Z", run_label="v1")
+            self.assertEqual(dec["run_state"], RunState.EVALUATED.value)
+            v1_decision_shas[req.decision_id] = dec["decision_artifact_sha256"]
+
+        # Verify v1 initial outcomes on key cases
+        auditor_v1 = AuditReplayAgent(datapack_name=dp)
+        snap_v1 = auditor_v1.load_workspace_snapshot()
+        by_id_v1 = {d["decision_id"]: d for d in snap_v1["decisions"]}
+        self.assertEqual(by_id_v1["DEC-RET-0001"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+        self.assertEqual(by_id_v1["DEC-RET-0002"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+        self.assertEqual(by_id_v1["DEC-RET-0003"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+        self.assertEqual(by_id_v1["DEC-RET-0004"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
+        self.assertEqual(by_id_v1["DEC-RET-0005"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
+        self.assertEqual(by_id_v1["DEC-RET-0006"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(by_id_v1["DEC-RET-0007"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(by_id_v1["DEC-RET-0009"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+        self.assertEqual(by_id_v1["DEC-RET-0011"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertEqual(by_id_v1["DEC-RET-0012"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
+
+        # 3. Record human-approved v2 narrowing corrections
+        for rev in corrective_v2_revisions():
+            r = steward.record_exception_revision(rev)
+            self.assertTrue(r["promoted"])
+
+        # 4. Full local Meko server restart!
+        st_after = restart_meko()
+        self.assertTrue(st_after.get("running"))
+
+        # 5. Fresh run AFTER restart must use v2 (LOT-2026-Q4-B excluded -> STANDARD_POLICY_RETURN)
+        fresh = post_restart_v2_request()
+        ReturnsIntakeAgent(datapack_name=dp).capture_intake(fresh)
+        fresh_dec = ReturnsEvaluatorAgent(datapack_name=dp).evaluate_decision(
+            fresh.decision_id,
+            evaluated_at="2026-12-11T09:05:00Z",
+            run_label="post-restart-v2",
+        )
+        self.assertEqual(fresh_dec["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
+        self.assertEqual(fresh_dec["reason_code"], "lot_excluded_by_active_revision")
+
+        # 6. Independent auditor replays all decisions & verifies v1 preservation
+        auditor = AuditReplayAgent(datapack_name=dp)
+        replay = auditor.replay_decisions(reason="v2 narrowing replay test", replayed_at="2026-12-11T09:10:00Z")
+        self.assertEqual(replay["total_replayed"], 13)
+        self.assertEqual(replay["impacted_decision_ids"], ["DEC-RET-0002", "DEC-RET-0003", "DEC-RET-0009"])
+        self.assertGreaterEqual(replay["stale_evidence_count"], 5)
+
+        # Verify historical v1 artifact SHA-256 is still intact & reconstructible from Meko
+        audit_2 = auditor.reconstruct_decision_audit("DEC-RET-0002")
+        self.assertTrue(audit_2["all_sha256_verified"])
+        self.assertEqual(audit_2["historical_decisions"][0]["decision_artifact_sha256"], v1_decision_shas["DEC-RET-0002"])
+        self.assertEqual(audit_2["historical_decisions"][0]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+        self.assertEqual(audit_2["replays"][-1]["delta_status"], ReplayDeltaStatus.IMPACTED_OUTCOME_CHANGED.value)
+        self.assertEqual(audit_2["replays"][-1]["after"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
+
+        # 7. Verify Operator UI serves live Meko snapshot & audit reconstruction cleanly
+        srv = create_server(host="127.0.0.1", port=0, datapack_name=dp)
+        ui_port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            html = urllib.request.urlopen(f"http://127.0.0.1:{ui_port}/", timeout=10).read().decode("utf-8")
+            self.assertIn("Exception Replay", html)
+            snap_http = json.loads(
+                urllib.request.urlopen(f"http://127.0.0.1:{ui_port}/api/snapshot", timeout=15).read().decode("utf-8")
+            )
+            self.assertEqual(snap_http["stats"]["total_decisions"], 13)
+            self.assertEqual(snap_http["stats"]["impacted_decisions"], 3)
+            dec_http = json.loads(
+                urllib.request.urlopen(f"http://127.0.0.1:{ui_port}/api/decision/DEC-RET-0002", timeout=15).read().decode("utf-8")
+            )
+            self.assertTrue(dec_http["all_sha256_verified"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # 8. Dependency failure proof (fail-closed when Meko MCP is unreachable)
+        fault_dec = ReturnsEvaluatorAgent(
+            datapack_name=dp,
+            mcp_url="http://127.0.0.1:17799/mcp",
+            token="unused",
+        ).evaluate_decision("DEC-RET-FAULT-99", run_label="fault-test")
+        self.assertEqual(fault_dec["run_state"], RunState.DEPENDENCY_FAILED.value)
+        self.assertEqual(fault_dec["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+        self.assertIsNone(fault_dec["applied_exception"])
+        self.assertIn("unreachable", fault_dec["dependency_error"].lower())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "exception-replay"
+version = "0.1.0"
+description = "Auditable multi-agent supplier exception evaluation and replay powered by local Meko MCP"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+exception-replay = "exception_replay.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
