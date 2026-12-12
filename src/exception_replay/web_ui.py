@@ -72,7 +72,7 @@ def _validate_id(val: Any, field_name: str, *, allow_empty: bool = False) -> str
         raise ValueError(f"{field_name} is required.")
     if not ID_PATTERN.match(s):
         raise ValueError(
-            f"{field_name} must be 2–64 characters matching [A-Za-z0-9._-] starting with alphanumeric (got '{s}')."
+            f"{field_name} must be 2 to 64 characters matching [A-Za-z0-9._-] starting with a letter or number (got '{s}')."
         )
     return s
 

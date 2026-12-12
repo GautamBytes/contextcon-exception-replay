@@ -15,7 +15,7 @@ UI_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Exception Replay — Returns Audit Console</title>
+<title>Exception Replay | Returns Audit Console</title>
 <style>
   :root {
     color-scheme: dark;
@@ -1270,13 +1270,13 @@ UI_HTML = r"""<!doctype html>
 <aside class="runtime-drawer hidden" id="runtime-drawer" aria-label="Runtime status and diagnostics">
   <div class="runtime-drawer-inner">
     <div class="runtime-items">
-      <span class="runtime-item" id="meko-pill">Connecting to local Meko…</span>
-      <span class="runtime-item mono" id="dp-pill">datapack: —</span>
+      <span class="runtime-item" id="meko-pill">Connecting to local Meko...</span>
+      <span class="runtime-item mono" id="dp-pill">datapack: none</span>
       <span class="runtime-item hidden" id="yb-pill">YugabyteDB YSQL</span>
     </div>
     <div class="actions-row" style="margin-top:0">
       <button type="button" class="ghost sm" id="btn-refresh">Refresh Meko</button>
-      <button type="button" class="ghost sm" id="btn-report">Generate Audit Report</button>
+      <button type="button" class="ghost sm" id="btn-report">Open audit report</button>
     </div>
   </div>
 </aside>
@@ -1288,16 +1288,16 @@ UI_HTML = r"""<!doctype html>
       <aside class="case-rail" aria-label="Return cases">
         <div class="rail-head">
           <h2 class="rail-title">Returns</h2>
-          <span class="muted mono" id="decision-count">—</span>
+          <span class="muted mono" id="decision-count">0 shown</span>
         </div>
         <div class="rail-filters" id="filter-bar" role="group" aria-label="Filter return cases">
-          <button type="button" class="chip active" aria-pressed="true" data-filter="ALL">All <span class="cnt" id="cnt-ALL">—</span></button>
-          <button type="button" class="chip" aria-pressed="false" data-filter="IMPACTED">Changed <span class="cnt" id="cnt-IMPACTED">—</span></button>
-          <button type="button" class="chip" aria-pressed="false" data-filter="HOLD_FOR_REVIEW">Review <span class="cnt" id="cnt-HOLD_FOR_REVIEW">—</span></button>
-          <button type="button" class="chip" aria-pressed="false" data-filter="AWAITING_REPLAY">Pending <span class="cnt" id="cnt-AWAITING_REPLAY">—</span></button>
-          <button type="button" class="chip" aria-pressed="false" data-filter="STALE">Superseded <span class="cnt" id="cnt-STALE">—</span></button>
-          <button type="button" class="chip" aria-pressed="false" data-filter="APPROVE_EXCEPTION_RETURN">0% <span class="cnt" id="cnt-APPROVE_EXCEPTION_RETURN">—</span></button>
-          <button type="button" class="chip" aria-pressed="false" data-filter="STANDARD_POLICY_RETURN">15% <span class="cnt" id="cnt-STANDARD_POLICY_RETURN">—</span></button>
+          <button type="button" class="chip active" aria-pressed="true" data-filter="ALL">All <span class="cnt" id="cnt-ALL">0</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="IMPACTED">Changed <span class="cnt" id="cnt-IMPACTED">0</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="HOLD_FOR_REVIEW">Review <span class="cnt" id="cnt-HOLD_FOR_REVIEW">0</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="AWAITING_REPLAY">Waiting <span class="cnt" id="cnt-AWAITING_REPLAY">0</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="STALE">Superseded <span class="cnt" id="cnt-STALE">0</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="APPROVE_EXCEPTION_RETURN">0% <span class="cnt" id="cnt-APPROVE_EXCEPTION_RETURN">0</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="STANDARD_POLICY_RETURN">15% <span class="cnt" id="cnt-STANDARD_POLICY_RETURN">0</span></button>
         </div>
         <div class="rail-list-wrap">
           <table class="returns-table" aria-label="Return decisions">
@@ -1309,13 +1309,13 @@ UI_HTML = r"""<!doctype html>
       <article class="decision-stage" id="inspector-card" aria-live="polite">
         <div class="case-eyebrow">
           <div class="case-eyebrow-left">
-            <span class="id-strong" id="inspector-title">Select a return</span>
+            <span class="id-strong" id="inspector-title">Pick a return</span>
             <span id="inspector-context-inline"></span>
           </div>
           <span class="verify-indicator" id="inspector-verify"></span>
         </div>
         <div id="inspector-body">
-          <p class="muted">Select a case on the left to inspect its policy outcome, before-and-after replay comparison, and supporting supplier evidence.</p>
+          <p class="muted">Pick a case on the left to see what changed, why it changed, and the exact supplier bulletin behind it.</p>
         </div>
       </article>
     </div>
@@ -1326,8 +1326,8 @@ UI_HTML = r"""<!doctype html>
     <div class="page-wrap">
       <div class="page-header">
         <div>
-          <h2 class="page-title">Bulletins &amp; Governed Learning</h2>
-          <p class="page-sub">Index a supplier bulletin in Meko KB, verify the supporting clause against its SHA-256 artifact, then promote the scoped alias mapping.</p>
+          <h2 class="page-title">Bulletins &amp; Shared Learning</h2>
+          <p class="page-sub">Upload a supplier bulletin to Meko KB, check that the clause supports your mapping, then approve it for future returns.</p>
         </div>
       </div>
 
@@ -1335,22 +1335,22 @@ UI_HTML = r"""<!doctype html>
         <div class="step-item current" id="step-pill-1">
           <div class="step-eyebrow"><span>Step 01</span><span id="step-state-1">Active</span></div>
           <div class="step-name">Add supplier bulletin</div>
-          <div class="step-detail" id="step-status-1">Index original text in Meko KB + SHA-256 artifact</div>
+          <div class="step-detail" id="step-status-1">Save the original text in Meko KB with a SHA-256 hash.</div>
         </div>
         <div class="step-item" id="step-pill-2">
-          <div class="step-eyebrow"><span>Step 02</span><span id="step-state-2">Pending</span></div>
-          <div class="step-name">Preview supporting clause</div>
-          <div class="step-detail" id="step-status-2">Verify verbatim clause from bound KB document</div>
+          <div class="step-eyebrow"><span>Step 02</span><span id="step-state-2">Waiting</span></div>
+          <div class="step-name">Check this mapping</div>
+          <div class="step-detail" id="step-status-2">Confirm the exact clause in Meko KB before you approve.</div>
         </div>
         <div class="step-item" id="step-pill-3">
-          <div class="step-eyebrow"><span>Step 03</span><span id="step-state-3">Pending</span></div>
-          <div class="step-name">Approve scoped learning</div>
-          <div class="step-detail" id="step-status-3">Promote verified mapping to Collective Memory</div>
+          <div class="step-eyebrow"><span>Step 03</span><span id="step-state-3">Waiting</span></div>
+          <div class="step-name">Approve mapping</div>
+          <div class="step-detail" id="step-status-3">Share the verified mapping across sessions in Meko.</div>
         </div>
       </div>
 
       <div class="next-action-bar" id="next-action-bar" aria-live="polite">
-        <div><strong>Next action</strong> <span id="next-action-text">Index Supplier Bulletin v1 in Meko KB to establish verified source evidence.</span></div>
+        <div><strong>Next step</strong> <span id="next-action-text">Start with Step 01. Save Supplier Bulletin v1 to Meko KB first.</span></div>
       </div>
 
       <!-- STEP 01 -->
@@ -1358,8 +1358,9 @@ UI_HTML = r"""<!doctype html>
         <div class="sec-head">
           <h2><span class="sec-kicker">01</span>Add Supplier Bulletin</h2>
           <div class="actions-row" id="bulletin-preset-bar" style="margin-top:0">
-            <button type="button" class="ghost sm" data-bpreset="v1">Load v1 preset</button>
-            <button type="button" class="ghost sm" data-bpreset="v2">Load v2 supersession preset</button>
+            <button type="button" class="ghost sm" data-bpreset="v1">Load v1 example</button>
+            <button type="button" class="ghost sm" data-bpreset="v2">Load v2 update</button>
+            <button type="button" class="ghost sm" data-bpreset="prohibited">Load prohibited example</button>
           </div>
         </div>
         <form id="bulletin-form">
@@ -1369,38 +1370,38 @@ UI_HTML = r"""<!doctype html>
             <label class="field">Supplier ID <input class="mono-in" name="supplier_id" id="bul-sup-id" value="SUP-NORTHBAY" required /></label>
             <label class="field">Part SKU <input class="mono-in" name="sku" id="bul-sku" value="BRG-4402-SEAL" required /></label>
           </div>
-          <label class="field" style="margin-top:14px">Bulletin Title
+          <label class="field" style="margin-top:14px">Bulletin title
             <input name="title" id="bul-title" value="NorthBay 4402 Nitrile Lip Cross-Reference v1" required />
           </label>
-          <label class="field" style="margin-top:14px">Original Supplier Bulletin Text
+          <label class="field" style="margin-top:14px">Original supplier bulletin text
             <textarea name="body_text" id="bul-body" rows="3" required># Supplier Bulletin SUP-XREF-NB-4402 v1
 
 NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL (sealed radial ball bearing 4402 with nitrile rubber lip). Open-cage BRG-4402-OPEN is excluded.</textarea>
           </label>
           <details class="adv-details">
-            <summary>Advanced bulletin metadata (supersedes version, supplier name, effective dates)</summary>
+            <summary>More bulletin fields (previous version, supplier name, active dates)</summary>
             <div class="adv-body">
               <div class="form-grid">
-                <label class="field">Supersedes Version # <input class="mono-in" name="supersedes_version" id="bul-sup-ver" type="number" value="" placeholder="Blank for v1" /></label>
-                <label class="field">Supplier Name <input name="supplier_name" id="bul-sup-name" value="NorthBay Precision Components" /></label>
-                <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" id="bul-from" value="2026-12-01T00:00:00Z" required /></label>
-                <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" id="bul-until" value="2027-03-31T23:59:59Z" required /></label>
+                <label class="field">Replaces version # <input class="mono-in" name="supersedes_version" id="bul-sup-ver" type="number" value="" placeholder="Leave blank for v1" /></label>
+                <label class="field">Supplier name <input name="supplier_name" id="bul-sup-name" value="NorthBay Precision Components" /></label>
+                <label class="field">Active from (UTC) <input class="mono-in" name="effective_from" id="bul-from" value="2026-12-01T00:00:00Z" required /></label>
+                <label class="field">Active until (UTC) <input class="mono-in" name="effective_until" id="bul-until" value="2027-03-31T23:59:59Z" required /></label>
               </div>
             </div>
           </details>
           <div id="bulletin-status-banner" class="status-line hidden" aria-live="polite"></div>
           <div class="actions-row">
-            <button type="submit" id="btn-submit-bulletin" class="primary">Index &amp; Activate Bulletin in Meko KB</button>
+            <button type="submit" id="btn-submit-bulletin" class="primary">Save bulletin to Meko KB</button>
           </div>
         </form>
 
-        <div class="subsection-label">Indexed Supplier Bulletins</div>
+        <div class="subsection-label">Saved Supplier Bulletins</div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th>Bulletin &amp; Version</th>
-                <th>State</th>
+                <th>Status</th>
                 <th>Supplier &amp; SKU</th>
                 <th>KB Document ID</th>
                 <th>Artifact SHA-256</th>
@@ -1414,43 +1415,43 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
       <!-- STEP 02 & 03 -->
       <section class="editorial-section">
         <div class="sec-head">
-          <h2><span class="sec-kicker">02 · 03</span>Preview Clause &amp; Approve Scoped Learning</h2>
-          <span class="muted" style="font-size:12.5px">Interprets raw dock wording only; typed policy still controls waivers</span>
+          <h2><span class="sec-kicker">02 · 03</span>Check This Mapping &amp; Approve</h2>
+          <span class="muted" style="font-size:12.5px">Mappings only translate dock notes. Policy rules still decide every fee waiver.</span>
         </div>
         <form id="learning-form">
           <div class="form-grid">
             <label class="field">Mapping ID <input class="mono-in" name="mapping_id" value="MAP-NB-4402-WH01" required /></label>
-            <label class="field">Evidence Bulletin ID <input class="mono-in" name="evidence_bulletin_id" id="learn-bul-id" value="SUP-XREF-NB-4402" required /></label>
-            <label class="field">Bulletin Version <input class="mono-in" name="evidence_bulletin_version" id="learn-bul-ver" type="number" value="1" min="1" required /></label>
-            <label class="field">Reviewer <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
+            <label class="field">Bulletin ID <input class="mono-in" name="evidence_bulletin_id" id="learn-bul-id" value="SUP-XREF-NB-4402" required /></label>
+            <label class="field">Bulletin version <input class="mono-in" name="evidence_bulletin_version" id="learn-bul-ver" type="number" value="1" min="1" required /></label>
+            <label class="field">Approved by <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
           </div>
           <div class="form-grid" style="margin-top:14px">
-            <label class="field">Warehouse Source Phrase <input name="source_phrase" value="NorthBay 4402 nitrile lip bearing" required /></label>
-            <label class="field">Canonical Supplier ID <input class="mono-in" name="canonical_supplier_id" value="SUP-NORTHBAY" required /></label>
-            <label class="field">Canonical SKU <input class="mono-in" name="canonical_sku" value="BRG-4402-SEAL" required /></label>
+            <label class="field">Warehouse wording <input name="source_phrase" value="NorthBay 4402 nitrile lip bearing" required /></label>
+            <label class="field">Supplier ID <input class="mono-in" name="canonical_supplier_id" value="SUP-NORTHBAY" required /></label>
+            <label class="field">Exact SKU <input class="mono-in" name="canonical_sku" value="BRG-4402-SEAL" required /></label>
           </div>
-          <label class="field" style="margin-top:14px">Approval Reason
-            <input name="reason" value="Verified against Meko KB supplier bulletin cross-reference after recurring dock hold." required />
+          <label class="field" style="margin-top:14px">Why you are approving this
+            <input name="reason" value="Checked against the supplier bulletin after a dock hold." required />
           </label>
           <details class="adv-details">
-            <summary>Advanced evidence &amp; scope fields (warehouses, qualifiers, aliases, revision, validity)</summary>
+            <summary>More scope fields (warehouses, required words, blocked words, aliases, dates)</summary>
             <div class="adv-body">
               <div class="form-grid">
                 <label class="field">Revision # <input class="mono-in" name="revision" type="number" value="1" min="1" required /></label>
-                <label class="field">Warehouse Scope <input class="mono-in" name="warehouse_scope" value="WH-MIDWEST-01, WH-EAST-02" required /></label>
-                <label class="field">Canonical Supplier Name <input name="canonical_supplier_name" value="NorthBay Precision Components" /></label>
-                <label class="field">Approval Status
+                <label class="field">Warehouses <input class="mono-in" name="warehouse_scope" value="WH-MIDWEST-01, WH-EAST-02" required /></label>
+                <label class="field">Supplier name <input name="canonical_supplier_name" value="NorthBay Precision Components" /></label>
+                <label class="field">Status
                   <select name="approval_status">
-                    <option value="approved">Approved (promote to Meko Collective Memory)</option>
-                    <option value="draft_pending_ops">Draft (unpromoted — holds returns)</option>
+                    <option value="approved">Approved (share in Meko memory)</option>
+                    <option value="draft_pending_ops">Draft (not shared yet, holds returns)</option>
                     <option value="revoked">Revoked (retires older mapping)</option>
                   </select>
                 </label>
-                <label class="field">Required Qualifiers <input name="required_qualifiers" value="seal, sealed, nitrile, lip" /></label>
-                <label class="field">Forbidden Qualifiers <input name="forbidden_qualifiers" value="open, unsealed, open-cage, shielded" /></label>
-                <label class="field">Supplier Aliases <input name="supplier_aliases" value="northbay, north bay, nb" /></label>
-                <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" value="2026-12-01T00:00:00Z" required /></label>
-                <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
+                <label class="field">Required words <input name="required_qualifiers" value="seal, sealed, nitrile, lip" /></label>
+                <label class="field">Blocked words <input name="forbidden_qualifiers" value="open, unsealed, open-cage, shielded" /></label>
+                <label class="field">Supplier aliases <input name="supplier_aliases" value="northbay, north bay, nb" /></label>
+                <label class="field">Active from (UTC) <input class="mono-in" name="effective_from" value="2026-12-01T00:00:00Z" required /></label>
+                <label class="field">Active until (UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
               </div>
             </div>
           </details>
@@ -1459,21 +1460,21 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
           <div id="learning-status-banner" class="status-line hidden" aria-live="polite"></div>
 
           <div class="actions-row">
-            <button type="button" id="btn-preview-evidence">Preview Supporting Clause in Meko KB</button>
-            <button type="submit" class="primary" id="btn-submit-learning">Approve &amp; Publish Learning to Meko</button>
+            <button type="button" id="btn-preview-evidence">Check this mapping</button>
+            <button type="submit" class="primary" id="btn-submit-learning">Approve and share mapping</button>
           </div>
         </form>
 
-        <div class="subsection-label">Governed Intake Learnings</div>
+        <div class="subsection-label">Shared Intake Mappings</div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th>Mapping &amp; Rev</th>
-                <th>State</th>
-                <th>Source Phrase &amp; Scope</th>
+                <th>Status</th>
+                <th>Warehouse Wording &amp; Scope</th>
                 <th>Canonical Target</th>
-                <th>Source &amp; Reviewer</th>
+                <th>Bulletin &amp; Reviewer</th>
                 <th>Artifact SHA-256</th>
               </tr>
             </thead>
@@ -1485,16 +1486,16 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
       <!-- POLICY REVISIONS -->
       <section class="editorial-section">
         <div class="sec-head">
-          <h2>Supplier Exception Policy Revisions</h2>
-          <span class="muted" style="font-size:12.5px">Immutable historical v1 rules remain verifiable after corrections</span>
+          <h2>Supplier Exception Rules</h2>
+          <span class="muted" style="font-size:12.5px">Older v1 rules stay locked in Meko so past decisions remain verifiable.</span>
         </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Exception / Rev</th>
-                <th>State</th>
-                <th>Supplier &amp; Part SKU</th>
+                <th>Rule / Rev</th>
+                <th>Status</th>
+                <th>Supplier &amp; SKU</th>
                 <th>Covered Lots</th>
                 <th>Reviewer &amp; Ref</th>
                 <th>Meko Hash</th>
@@ -1505,34 +1506,34 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
         </div>
 
         <details class="adv-details" style="margin-top:22px">
-          <summary>Record a new human-approved policy revision correction</summary>
+          <summary>Add a human-approved rule update</summary>
           <div class="adv-body">
             <form id="rev-form">
               <div class="form-grid">
                 <label class="field">Exception ID <input class="mono-in" name="exception_id" value="EXC-NB-402" required /></label>
                 <label class="field">Revision # <input class="mono-in" name="revision" type="number" value="3" min="1" required /></label>
-                <label class="field">Supersedes Rev # <input class="mono-in" name="supersedes_revision" type="number" value="2" /></label>
+                <label class="field">Replaces rev # <input class="mono-in" name="supersedes_revision" type="number" value="2" /></label>
                 <label class="field">Supplier ID <input class="mono-in" name="supplier_id" value="SUP-NORTHBAY" required /></label>
-                <label class="field">Supplier Name <input name="supplier_name" value="NorthBay Precision Components" required /></label>
+                <label class="field">Supplier name <input name="supplier_name" value="NorthBay Precision Components" required /></label>
                 <label class="field">Exact SKU <input class="mono-in" name="sku" value="BRG-4402-SEAL" required /></label>
-                <label class="field">Covered Lot Scope <input class="mono-in" name="lot_scope" value="LOT-2026-Q4-A, LOT-2026-Q4-B" /></label>
-                <label class="field">Approval Status
+                <label class="field">Covered lots <input class="mono-in" name="lot_scope" value="LOT-2026-Q4-A, LOT-2026-Q4-B" /></label>
+                <label class="field">Status
                   <select name="approval_status">
-                    <option value="approved">Approved (promote to shared memory)</option>
-                    <option value="draft_pending_ops">Draft — pending ops sign-off (holds returns)</option>
-                    <option value="revoked">Revoked (retires older approval, no fallback)</option>
+                    <option value="approved">Approved (share in Meko memory)</option>
+                    <option value="draft_pending_ops">Draft (waiting for ops sign-off, holds returns)</option>
+                    <option value="revoked">Revoked (retires older rule, no fallback)</option>
                   </select>
                 </label>
-                <label class="field">Approved By <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
-                <label class="field">Bulletin Ref <input class="mono-in" name="bulletin_ref" value="NB-RMA-2026-114-REV3" required /></label>
-                <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" value="2026-12-11T00:00:00Z" required /></label>
-                <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
+                <label class="field">Approved by <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
+                <label class="field">Bulletin ref <input class="mono-in" name="bulletin_ref" value="NB-RMA-2026-114-REV3" required /></label>
+                <label class="field">Active from (UTC) <input class="mono-in" name="effective_from" value="2026-12-11T00:00:00Z" required /></label>
+                <label class="field">Active until (UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
               </div>
               <label class="field" style="margin-top:12px">Reason
-                <input name="reason" value="Supplemental supplier lab update adjusting covered lot scope." required />
+                <input name="reason" value="Supplier lab update adjusting covered lot scope." required />
               </label>
               <div class="actions-row">
-                <button type="submit" class="primary" id="btn-submit-rev">Write Revision to Meko</button>
+                <button type="submit" class="primary" id="btn-submit-rev">Save rule update to Meko</button>
               </div>
             </form>
           </div>
@@ -1546,46 +1547,46 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
     <div class="page-wrap">
       <div class="page-header">
         <div>
-          <h2 class="page-title">Submit Synthetic Return</h2>
-          <p class="page-sub">Captures intake with <span class="mono">returns-intake-agent</span>, then evaluates independently with <span class="mono">returns-evaluator-agent</span> against live Meko memory.</p>
+          <h2 class="page-title">Log a Synthetic Return</h2>
+          <p class="page-sub">One Meko agent logs the return (<span class="mono">returns-intake-agent</span>). A separate agent (<span class="mono">returns-evaluator-agent</span>) checks live Meko memory and runs the policy rules.</p>
         </div>
       </div>
 
-      <div class="subsection-label" style="margin-top:0">Scenario Presets</div>
+      <div class="subsection-label" style="margin-top:0">Try a Scenario</div>
       <div class="rail-filters" id="preset-bar" style="margin-bottom:20px;gap:6px">
-        <button type="button" class="chip" data-preset="messy_hold">Messy Raw Note (Hold)</button>
-        <button type="button" class="chip" data-preset="paraphrase">Held-Out Paraphrase</button>
-        <button type="button" class="chip" data-preset="covered">Covered Lot A</button>
-        <button type="button" class="chip" data-preset="narrowed">Narrowed Lot B</button>
-        <button type="button" class="chip" data-preset="nearmatch">Near-Match SKU</button>
-        <button type="button" class="chip" data-preset="missing">Missing Lot (Hold)</button>
+        <button type="button" class="chip" data-preset="messy_hold">Messy dock note (hold)</button>
+        <button type="button" class="chip" data-preset="paraphrase">Different wording (paraphrase)</button>
+        <button type="button" class="chip" data-preset="covered">Covered lot A</button>
+        <button type="button" class="chip" data-preset="narrowed">Excluded lot B</button>
+        <button type="button" class="chip" data-preset="nearmatch">Near-match SKU</button>
+        <button type="button" class="chip" data-preset="missing">Missing lot (hold)</button>
       </div>
 
       <form id="return-form">
         <div class="form-grid">
           <label class="field">Decision ID <input class="mono-in" name="decision_id" id="ret-did" value="DEC-RET-LIVE-01" required /></label>
-          <label class="field">Lot Code <input class="mono-in" name="lot_code" id="ret-lot" value="LOT-2026-Q4-B" placeholder="Blank to test Hold" /></label>
+          <label class="field">Lot code <input class="mono-in" name="lot_code" id="ret-lot" value="LOT-2026-Q4-B" placeholder="Leave blank to test hold" /></label>
           <label class="field">Warehouse <input class="mono-in" name="warehouse_code" id="ret-wh" value="WH-MIDWEST-01" /></label>
           <label class="field">Quantity <input class="mono-in" name="quantity" type="number" value="10" min="1" required /></label>
         </div>
 
-        <label class="field" style="margin-top:14px">Raw Unstructured Warehouse / Supplier Note
-          <input name="raw_intake_text" id="ret-raw" value="" placeholder="Used when Supplier ID &amp; SKU are absent on the dock slip" />
+        <label class="field" style="margin-top:14px">Raw dock slip note
+          <input name="raw_intake_text" id="ret-raw" value="" placeholder="Fill this in when Supplier ID and SKU are missing on the slip" />
         </label>
 
         <div class="form-grid" style="margin-top:14px">
           <label class="field">Supplier ID (blank for raw note) <input class="mono-in" name="supplier_id" id="ret-sup" value="SUP-NORTHBAY" /></label>
-          <label class="field">Supplier Name <input name="supplier_name" id="ret-sup-name" value="NorthBay Precision Components" /></label>
+          <label class="field">Supplier name <input name="supplier_name" id="ret-sup-name" value="NorthBay Precision Components" /></label>
           <label class="field">SKU (blank for raw note) <input class="mono-in" name="sku" id="ret-sku" value="BRG-4402-SEAL" /></label>
-          <label class="field">Part Description <input name="part_description" id="ret-desc" value="Sealed radial ball bearing 4402 (nitrile lip)" /></label>
+          <label class="field">Part description <input name="part_description" id="ret-desc" value="Sealed radial ball bearing 4402 (nitrile lip)" /></label>
         </div>
 
-        <label class="field" style="margin-top:14px">Intake Notes
-          <input name="intake_notes" id="ret-notes" value="Live operator console submission testing current active Meko revision." />
+        <label class="field" style="margin-top:14px">Intake notes
+          <input name="intake_notes" id="ret-notes" value="Console test submission against current live Meko rules." />
         </label>
 
         <div class="actions-row">
-          <button type="submit" class="primary" id="btn-submit-return">Run Intake &amp; Independent Evaluator</button>
+          <button type="submit" class="primary" id="btn-submit-return">Run intake and check policy</button>
         </div>
       </form>
     </div>
@@ -1597,12 +1598,12 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
       <div class="page-header">
         <div>
           <h2 class="page-title">Audit Report</h2>
-          <p class="page-sub">Synthesized from live Meko cross-agent traces and stored as an immutable SHA-256 artifact.</p>
+          <p class="page-sub">Built from live Meko cross-agent traces and saved as a tamper-evident SHA-256 artifact.</p>
         </div>
-        <button type="button" class="primary" id="btn-regen-report">Regenerate &amp; Save to Meko</button>
+        <button type="button" class="primary" id="btn-regen-report">Refresh and save report</button>
       </div>
       <div id="report-meta" class="muted mono wrap-any" style="margin-bottom:14px"></div>
-      <pre id="report-md" style="max-height:660px;white-space:pre-wrap">Click "Regenerate &amp; Save to Meko" to synthesize and verify from live Meko traces.</pre>
+      <pre id="report-md" style="max-height:660px;white-space:pre-wrap">Click "Refresh and save report" to build the report from live Meko traces.</pre>
     </div>
   </section>
 </main>
@@ -1646,7 +1647,7 @@ function showToast(msg, isErr=false) {
 }
 
 function formatShortTs(iso) {
-  if (!iso) return '—';
+  if (!iso) return 'Not recorded';
   const s = String(iso).trim();
   return s.length >= 16 ? s.slice(0, 16).replace('T', ' ') + ' UTC' : s;
 }
@@ -1656,13 +1657,13 @@ function feeFigure(outcome, feePct) {
   if (feePct != null) return `${feePct}%`;
   if (outcome === 'APPROVE_EXCEPTION_RETURN') return '0%';
   if (outcome === 'STANDARD_POLICY_RETURN') return '15%';
-  return '—';
+  return '-';
 }
 
-function outcomeShortLabel(outcome) {
-  if (outcome === 'APPROVE_EXCEPTION_RETURN') return 'Exception waiver';
-  if (outcome === 'STANDARD_POLICY_RETURN') return 'Standard policy';
-  if (outcome === 'HOLD_FOR_REVIEW') return 'Held for human review';
+function outcomeShortLabel(outcome, changed=false) {
+  if (outcome === 'APPROVE_EXCEPTION_RETURN') return changed ? '0% fee waiver now applies' : '0% fee waiver';
+  if (outcome === 'STANDARD_POLICY_RETURN') return changed ? '15% fee now applies' : 'Standard 15% policy';
+  if (outcome === 'HOLD_FOR_REVIEW') return 'Needs human review';
   return outcome || 'Unknown';
 }
 
@@ -1707,30 +1708,30 @@ function buildLeadHeadline(orig, rep) {
       return `Restocking fee changed from <span class="em-amber">${esc(bf)}% to ${esc(af)}%</span>`;
     }
     if (aOut === 'HOLD_FOR_REVIEW') {
-      return `Decision changed — <span class="em-amber">held for human review</span>`;
+      return `Decision changed. <span class="em-amber">Needs human review.</span>`;
     }
     if (bOut === 'HOLD_FOR_REVIEW' && aOut === 'APPROVE_EXCEPTION_RETURN') {
-      return `Resolved from review to <span class="em-sage">${esc(rep.after.restocking_fee_pct ?? 0)}% waiver</span>`;
+      return `Cleared from review. <span class="em-sage">${esc(rep.after.restocking_fee_pct ?? 0)}% waiver applies.</span>`;
     }
-    return `Outcome changed to <span class="em-amber">${esc(outcomeShortLabel(aOut))}</span>`;
+    return `Outcome changed. <span class="em-amber">${esc(outcomeShortLabel(aOut, true))}.</span>`;
   }
   if (!rep) {
     if (orig.outcome === 'APPROVE_EXCEPTION_RETURN') {
-      return `<span class="em-sage">${esc(orig.restocking_fee_pct ?? 0)}% exception waiver</span> — awaiting policy replay`;
+      return `<span class="em-sage">${esc(orig.restocking_fee_pct ?? 0)}% fee waiver saved.</span> Waiting for replay.`;
     }
     if (orig.outcome === 'HOLD_FOR_REVIEW') {
-      return `<span class="em-rust">Held for human review</span> — awaiting policy replay`;
+      return `<span class="em-rust">Needs human review.</span> Waiting for replay.`;
     }
-    return `${esc(orig.restocking_fee_pct ?? 15)}% standard restocking fee — awaiting policy replay`;
+    return `${esc(orig.restocking_fee_pct ?? 15)}% fee saved. Waiting for replay.`;
   }
   const cur = rep.after;
   if (cur.outcome === 'APPROVE_EXCEPTION_RETURN') {
-    return `<span class="em-sage">${esc(cur.restocking_fee_pct ?? 0)}% exception waiver</span> remains covered`;
+    return `<span class="em-sage">${esc(cur.restocking_fee_pct ?? 0)}% fee waiver</span> still applies`;
   }
   if (cur.outcome === 'HOLD_FOR_REVIEW') {
-    return `<span class="em-rust">Held for human review</span> — waiver blocked`;
+    return `<span class="em-rust">Needs human review.</span> Waiver blocked.`;
   }
-  return `${esc(cur.restocking_fee_pct ?? 15)}% standard restocking fee applies`;
+  return `${esc(cur.restocking_fee_pct ?? 15)}% fee now applies`;
 }
 
 function switchTab(name) {
@@ -1782,52 +1783,52 @@ function updateStepper() {
 
   if (activeBul) {
     p1.className = 'step-item done';
-    st1.textContent = 'Complete';
-    d1.textContent = `${activeBul.bulletin_id} v${activeBul.version} active` + (supersededBul ? ` (v${supersededBul.version} superseded)` : '');
+    st1.textContent = 'Done';
+    d1.textContent = `${activeBul.bulletin_id} v${activeBul.version} is live` + (supersededBul ? ` (v${supersededBul.version} replaced)` : '');
   } else {
     p1.className = 'step-item current';
     st1.textContent = 'Current';
-    d1.textContent = 'No supplier bulletin indexed yet';
+    d1.textContent = 'No supplier bulletin saved yet.';
   }
 
   if (LAST_PREVIEW_STATE === 'verified') {
     p2.className = 'step-item done';
     st2.textContent = 'Verified';
-    d2.textContent = 'Clause matched bound KB doc & SHA-256';
+    d2.textContent = 'Clause matched the Meko KB document and SHA-256 hash.';
   } else if (activeBul) {
     p2.className = 'step-item current';
-    st2.textContent = LAST_PREVIEW_STATE === 'rejected' ? 'Rejected' : 'Current';
+    st2.textContent = LAST_PREVIEW_STATE === 'rejected' ? 'Blocked' : 'Current';
     d2.textContent = LAST_PREVIEW_STATE === 'rejected'
-      ? 'Previous reference rejected — check bulletin ID/version'
-      : 'Preview supporting clause from Meko KB before approving';
+      ? 'Last check failed. Update the bulletin ID, version, or wording.'
+      : 'Check the supporting clause in Meko KB before you approve.';
   } else {
     p2.className = 'step-item';
     st2.textContent = 'Waiting';
-    d2.textContent = 'Requires an active indexed bulletin first';
+    d2.textContent = 'Save a supplier bulletin in Step 01 first.';
   }
 
   if (activeLearn.length) {
     p3.className = 'step-item done';
-    st3.textContent = 'Promoted';
-    d3.textContent = `${activeLearn.length} active learning${activeLearn.length === 1 ? '' : 's'} in Collective Memory`;
+    st3.textContent = 'Shared';
+    d3.textContent = `${activeLearn.length} approved mapping${activeLearn.length === 1 ? '' : 's'} shared in Meko.`;
   } else if (LAST_PREVIEW_STATE === 'verified') {
     p3.className = 'step-item current';
     st3.textContent = 'Current';
-    d3.textContent = 'Ready to approve & promote scoped mapping';
+    d3.textContent = 'Ready to approve and share across sessions.';
   } else {
     p3.className = 'step-item';
     st3.textContent = 'Waiting';
-    d3.textContent = 'Approve after verifying supporting clause';
+    d3.textContent = 'Approve after Step 02 confirms the clause.';
   }
 
   if (!activeBul) {
-    nextTxt.textContent = 'Index Supplier Bulletin v1 in Step 01 to establish verified source evidence in Meko KB.';
+    nextTxt.textContent = 'Start with Step 01. Save Supplier Bulletin v1 to Meko KB first.';
   } else if (LAST_PREVIEW_STATE !== 'verified' && !activeLearn.length) {
-    nextTxt.textContent = `Click "Preview Supporting Clause in Meko KB" in Step 02 to verify ${activeBul.bulletin_id} v${activeBul.version}.`;
+    nextTxt.textContent = `Next, click "Check this mapping" in Step 02 to verify ${activeBul.bulletin_id} v${activeBul.version}.`;
   } else if (!activeLearn.length) {
-    nextTxt.textContent = 'Clause verified — click "Approve & Publish Learning to Meko" in Step 03 to promote it across sessions.';
+    nextTxt.textContent = 'Clause verified. Click "Approve and share mapping" in Step 03 so future sessions can use it.';
   } else {
-    nextTxt.textContent = `Learning active (${activeLearn[0].mapping_id} v${activeLearn[0].revision}). Submit a held-out paraphrase in New Return, or index v2 to test supersession.`;
+    nextTxt.textContent = `Mapping ${activeLearn[0].mapping_id} v${activeLearn[0].revision} is live. Try a differently worded return in New Return, or upload v2 to test supersession.`;
   }
 }
 
@@ -1940,11 +1941,11 @@ function renderDecisions() {
 
     let noteHtml = '';
     if (!rep) {
-      noteHtml = `<span class="row-note">Awaiting replay</span>`;
+      noteHtml = `<span class="row-note">Waiting for replay</span>`;
     } else if (rec && rec.reconciliation_state === 'RECONCILED_BY_OPS') {
       noteHtml = `<span class="row-note sage">Reconciled</span>`;
     } else if (rep.impacted) {
-      noteHtml = `<span class="row-note amber">Follow-up open</span>`;
+      noteHtml = `<span class="row-note amber">Needs follow-up</span>`;
     } else if (d.learning_resolution?.applied_evidence_bulletin_id) {
       noteHtml = `<span class="row-note sage">Verified bulletin</span>`;
     } else if (d.stale_evidence) {
@@ -2001,6 +2002,7 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
   const activeLres = (repLres && repLres.mode && repLres.mode !== 'already_canonical') ? repLres : lres;
   const hasLearning = Boolean(activeLres && activeLres.mode && activeLres.mode !== 'already_canonical');
   const techBtn = `<button type="button" class="doc-tech-btn" id="btn-toggle-tech" aria-expanded="false" aria-controls="tech-drawer">Technical details ▾</button>`;
+  const viewBulBtn = `<button type="button" class="doc-tech-btn" data-open-tab="revisions">View supplier bulletin</button>`;
 
   // 1. Bulletin-backed learning evidence (verified, superseded during replay/eval, or unresolved)
   if (hasLearning) {
@@ -2029,7 +2031,7 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
     if (origBulId && origClause) {
       const docCls = isVerified ? '' : (isSuperseded ? 'superseded' : 'unavailable');
       const stampCls = isVerified ? 'verified' : (isSuperseded ? 'superseded' : 'unavailable');
-      const stampLabel = isVerified ? 'Verified' : (isSuperseded ? 'Superseded' : 'Unavailable');
+      const stampLabel = isVerified ? 'Verified' : (isSuperseded ? 'Superseded' : 'Missing evidence');
       const highlighted = highlightPassage(origClause, [
         req.sku || lres?.resolved_sku || activeLres.resolved_sku,
         'NorthBay 4402 nitrile lip bearing',
@@ -2039,8 +2041,8 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
       if (replayFailedClause || isSuperseded) {
         const failReason = (replayFailedClause ? rep?.after?.summary : null)
           || activeLres.summary
-          || 'Backing bulletin was superseded by a newer version.';
-        validationNote = `<div class="doc-validation-note">Replay could not validate this clause under current policy: ${esc(failReason)}</div>`;
+          || 'A newer bulletin version replaced this one.';
+        validationNote = `<div class="doc-validation-note">Replay could not verify this clause under current policy: ${esc(failReason)}</div>`;
       }
       return `
         <section class="evidence-doc ${docCls}" aria-label="Supplier bulletin evidence">
@@ -2055,32 +2057,32 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
           ${validationNote}
           <div class="doc-footer">
             <div class="doc-footer-meta">
-              <span>Reviewer <strong>${esc(lres?.applied_approved_by || activeLres.applied_approved_by || 'ops')}</strong></span>
-              <span>Mapping <strong class="mono">${esc(lres?.applied_mapping_id || activeLres.applied_mapping_id || '—')} v${esc(lres?.applied_mapping_revision || activeLres.applied_mapping_revision || '')}</strong></span>
+              <span>Approved by <strong>${esc(lres?.applied_approved_by || activeLres.applied_approved_by || 'ops')}</strong></span>
+              <span>Mapping <strong class="mono">${esc(lres?.applied_mapping_id || activeLres.applied_mapping_id || 'None')} v${esc(lres?.applied_mapping_revision || activeLres.applied_mapping_revision || '')}</strong></span>
             </div>
-            ${techBtn}
+            <div style="display:flex;gap:8px;flex-wrap:wrap">${viewBulBtn}${techBtn}</div>
           </div>
         </section>
       `;
     }
 
-    // Unresolved messy intake — evidence unavailable / unvalidated
+    // Unresolved messy intake: missing or unvalidated evidence
     return `
-      <section class="evidence-doc unavailable" aria-label="Supplier evidence unavailable">
+      <section class="evidence-doc unavailable" aria-label="Missing supplier evidence">
         <div class="doc-header">
           <div class="doc-source-group">
             <span class="doc-kind">Supplier Evidence</span>
-            <span class="doc-ref">No verified bulletin clause</span>
+            <span class="doc-ref">No verified bulletin clause yet</span>
           </div>
-          <span class="doc-stamp unavailable">Unavailable</span>
+          <span class="doc-stamp unavailable">Missing evidence</span>
         </div>
-        <p class="doc-passage">${esc(activeLres.summary || 'No active verified supplier bulletin supports mapping this raw warehouse note.')}</p>
-        <div class="doc-validation-note">Reason: ${esc(activeLres.reason_code || 'missing_verified_bulletin_evidence')} — index a supplier bulletin and approve a scoped learning before resolving.</div>
+        <p class="doc-passage">${esc(activeLres.summary || 'No active supplier bulletin supports mapping this dock note yet.')}</p>
+        <div class="doc-validation-note">Next step: open Bulletins &amp; Learning to save a supplier bulletin and check this mapping before clearing the hold.</div>
         <div class="doc-footer">
           <div class="doc-footer-meta">
-            <span>Raw dock note <strong>"${esc(activeLres.raw_phrase || req.raw_intake_text || '')}"</strong></span>
+            <span>Dock note <strong>"${esc(activeLres.raw_phrase || req.raw_intake_text || '')}"</strong></span>
           </div>
-          ${techBtn}
+          <div style="display:flex;gap:8px;flex-wrap:wrap">${viewBulBtn}${techBtn}</div>
         </div>
       </section>
     `;
@@ -2106,9 +2108,9 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
     let validationNote = '';
     if (isStale) {
       const nextVer = latestMeta && Number(latestMeta.revision) !== Number(ex.revision)
-        ? `${latestMeta.exception_id} v${latestMeta.revision} (scope: ${(latestMeta.lot_scope || []).join(', ') || 'none'})`
+        ? `${latestMeta.exception_id} v${latestMeta.revision} (lots: ${(latestMeta.lot_scope || []).join(', ') || 'none'})`
         : 'a newer revision';
-      validationNote = `<div class="doc-validation-note">Historical ${esc(ex.exception_id)} v${esc(ex.revision)} is preserved for audit, but superseded by ${esc(nextVer)}.</div>`;
+      validationNote = `<div class="doc-validation-note">Original ${esc(ex.exception_id)} v${esc(ex.revision)} stays locked for audit, but ${esc(nextVer)} replaced it.</div>`;
     }
     const sourceRef = `${ex.exception_id} v${ex.revision}` + (revMeta?.bulletin_ref || ex.bulletin_ref ? ` · ${revMeta?.bulletin_ref || ex.bulletin_ref}` : '');
     return `
@@ -2124,10 +2126,10 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
         ${validationNote}
         <div class="doc-footer">
           <div class="doc-footer-meta">
-            <span>Reviewer <strong>${esc(revMeta?.approved_by || ex.approved_by || 'Recorded approver')}</strong></span>
-            <span>Covered lots <strong class="mono">${esc((revMeta?.lot_scope || ex.lot_scope || []).join(', ') || '—')}</strong></span>
+            <span>Approved by <strong>${esc(revMeta?.approved_by || ex.approved_by || 'Recorded approver')}</strong></span>
+            <span>Covered lots <strong class="mono">${esc((revMeta?.lot_scope || ex.lot_scope || []).join(', ') || 'None')}</strong></span>
           </div>
-          ${techBtn}
+          <div style="display:flex;gap:8px;flex-wrap:wrap">${viewBulBtn}${techBtn}</div>
         </div>
       </section>
     `;
@@ -2139,22 +2141,22 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
   const topCand = cands[0] || null;
   const whyText = activeState.summary || orig.summary || 'No approved supplier exception covers this return.';
   const candNote = topCand
-    ? `Closest candidate ${topCand.exception_id} v${topCand.revision} rejected (${REJECTION_LABELS[topCand.rejection_code] || topCand.rejection_code}): ${topCand.rejection_detail}`
-    : `Fail-closed check: ${activeState.reason_code || orig.reason_code || 'no_matching_exception'}.`;
+    ? `Closest rule ${topCand.exception_id} v${topCand.revision} did not apply (${REJECTION_LABELS[topCand.rejection_code] || topCand.rejection_code}): ${topCand.rejection_detail}`
+    : `Checked against active policy rules (${activeState.reason_code || orig.reason_code || 'no_matching_exception'}).`;
   return `
-    <section class="evidence-doc unavailable" aria-label="Supplier evidence unavailable">
+    <section class="evidence-doc unavailable" aria-label="Missing supplier evidence">
       <div class="doc-header">
         <div class="doc-source-group">
           <span class="doc-kind">Supplier Evidence</span>
-          <span class="doc-ref">No approved governing clause</span>
+          <span class="doc-ref">No matching approved bulletin</span>
         </div>
-        <span class="doc-stamp unavailable">Unavailable</span>
+        <span class="doc-stamp unavailable">Missing evidence</span>
       </div>
       <p class="doc-passage">${esc(whyText)}</p>
       <div class="doc-validation-note">${esc(candNote)}</div>
       <div class="doc-footer">
         <div class="doc-footer-meta">
-          <span>Disposition <strong>${esc(outcomeShortLabel(activeState.outcome))}</strong></span>
+          <span>Result <strong>${esc(outcomeShortLabel(activeState.outcome))}</strong></span>
           <span>Meko artifacts <strong class="mono">${esc((data.verified_artifacts || []).length)} verified</strong></span>
         </div>
         ${techBtn}
@@ -2201,7 +2203,7 @@ async function inspectDecision(did) {
       esc(req.supplier_name || req.supplier_id || 'Unresolved supplier'),
       `<span class="mono">${esc(req.sku || 'UNRESOLVED_SKU')}</span>`,
       `<span class="mono">${esc(req.lot_code || 'MISSING LOT')}</span>`,
-      `<span class="mono">Qty ${esc(req.quantity ?? '—')}</span>`,
+      `<span class="mono">Qty ${esc(req.quantity ?? '0')}</span>`,
     ];
     document.getElementById('inspector-context-inline').innerHTML = ctxParts.join(' <span class="sep">·</span> ');
 
@@ -2216,19 +2218,19 @@ async function inspectDecision(did) {
       : 'Base policy';
 
     // Current policy column & center direction
-    let curFig = 'Pending';
+    let curFig = 'Waiting';
     let curFigCls = 'muted';
-    let curSub = 'Awaiting replay';
-    let curProv = 'Not yet evaluated under current policy';
+    let curSub = 'Waiting for replay';
+    let curProv = 'Not checked against current rules yet';
     let dirCls = '';
     let dirLabelCls = 'action';
-    let dirText = 'Awaiting replay';
-    let dirExtra = `<button type="button" class="link-btn sm" data-replay-single-did="${esc(did)}">Replay case</button>`;
+    let dirText = 'Waiting for replay';
+    let dirExtra = `<button type="button" class="link-btn sm" data-replay-single-did="${esc(did)}">Replay this case</button>`;
 
     if (rep) {
       dirExtra = '';
       curFig = feeFigure(rep.after.outcome, rep.after.restocking_fee_pct);
-      curSub = outcomeShortLabel(rep.after.outcome);
+      curSub = outcomeShortLabel(rep.after.outcome, Boolean(rep.impacted));
       const curRule = rep.after.applied_exception
         ? `${rep.after.applied_exception.exception_id} v${rep.after.applied_exception.revision}`
         : 'Base policy';
@@ -2247,21 +2249,21 @@ async function inspectDecision(did) {
         curFigCls = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : (rep.after.outcome === 'HOLD_FOR_REVIEW' ? 'rust' : '');
         dirCls = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : '';
         dirLabelCls = dirCls;
-        dirText = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'Still covered' : (rep.after.outcome === 'HOLD_FOR_REVIEW' ? 'Still held' : 'Unchanged');
+        dirText = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'Still covered' : (rep.after.outcome === 'HOLD_FOR_REVIEW' ? 'Still on hold' : 'No change');
       }
     }
 
-    const reasonText = (rep ? rep.after.summary : orig.summary) || 'Evaluated against current Meko policy records.';
+    const reasonText = (rep ? rep.after.summary : orig.summary) || 'Checked against current Meko policy records.';
     const diff = rep?.lot_scope_diff || null;
     const subNotes = [];
     if (diff && diff.removed_lots?.length) {
-      subNotes.push(`<span class="amber-note">v${esc(diff.from_revision)} → v${esc(diff.to_revision)} excluded lots: ${esc(diff.removed_lots.join(', '))}</span>`);
+      subNotes.push(`<span class="amber-note">Removed in v${esc(diff.to_revision)}: ${esc(diff.removed_lots.join(', '))}</span>`);
     }
     if (isStale) {
-      subNotes.push(`<span>Original v${esc(orig.applied_exception?.revision || '1')} claim preserved verbatim</span>`);
+      subNotes.push(`<span>Original v${esc(orig.applied_exception?.revision || '1')} record kept intact</span>`);
     }
     if (recState && recState.reconciliation_state === 'RECONCILED_BY_OPS') {
-      subNotes.push(`<span style="color:var(--sage)">Reconciled by ${esc(recState.reconciled_by || 'ops')}</span>`);
+      subNotes.push(`<span style="color:var(--sage)">Checked by ${esc(recState.reconciled_by || 'ops')}</span>`);
     }
 
     // Build evidence document
@@ -2273,25 +2275,25 @@ async function inspectDecision(did) {
       reconcileHtml = `
         <div class="reconcile-strip" id="reconcile-status-box">
           <div class="reconcile-head" style="margin-bottom:4px">
-            <span class="reconcile-title">Operator Reconciliation</span>
-            <span class="reconcile-status-ok">✓ Reconciled by Ops</span>
+            <span class="reconcile-title">Ops Follow-Up</span>
+            <span class="reconcile-status-ok">✓ Reconciled</span>
           </div>
-          <div class="ink-2" style="font-size:13px"><span class="mono">${esc(recState.reconciled_by || 'ops')}</span> — ${esc(recState.reconciliation_note || '')}</div>
+          <div class="ink-2" style="font-size:13px"><span class="mono">${esc(recState.reconciled_by || 'ops')}</span>: ${esc(recState.reconciliation_note || '')}</div>
         </div>
       `;
     } else if (recState && recState.reconciliation_state === 'OPS_FOLLOWUP_REQUIRED') {
       reconcileHtml = `
         <div class="reconcile-strip" id="reconcile-action-box">
           <div class="reconcile-head">
-            <span class="reconcile-title">Open Follow-Up Reconciliation</span>
-            <span class="reconcile-status-open">Follow-up required</span>
+            <span class="reconcile-title">Ops Follow-Up</span>
+            <span class="reconcile-status-open">Needs follow-up</span>
           </div>
           <div class="form-grid">
-            <label class="field">Operator <input class="mono-in" id="rec-operator" value="ops-director-priya" /></label>
-            <label class="field">Reconciliation Note <input id="rec-note" value="Verified fee delta against preserved v1 and live v2 evidence." /></label>
+            <label class="field">Reviewed by <input class="mono-in" id="rec-operator" value="ops-director-priya" /></label>
+            <label class="field">Follow-up note <input id="rec-note" value="Checked the fee change against original v1 and live v2 evidence." /></label>
           </div>
           <div class="actions-row" style="margin-top:12px">
-            <button type="button" class="primary sm" id="btn-mark-reconciled" data-reconcile-did="${esc(did)}" data-reconcile-batch="${esc(recState.replay_batch_id)}">Mark Reconciled</button>
+            <button type="button" class="primary sm" id="btn-mark-reconciled" data-reconcile-did="${esc(did)}" data-reconcile-batch="${esc(recState.replay_batch_id)}">Mark reconciled</button>
           </div>
         </div>
       `;
@@ -2303,12 +2305,12 @@ async function inspectDecision(did) {
       ? cands.map(c => `
           <tr>
             <td class="mono"><strong>${esc(c.exception_id)} v${esc(c.revision)}</strong><div class="muted" style="font-size:11px">${esc(c.supplier_id)} · ${esc(c.sku)}</div></td>
-            <td class="mono">${c.meko_search_score != null ? esc(c.meko_search_score) : '—'}</td>
+            <td class="mono">${c.meko_search_score != null ? esc(c.meko_search_score) : '-'}</td>
             <td><span class="state-text ${c.matched ? 'sage' : 'muted'}">${c.matched ? 'Matched' : esc(REJECTION_LABELS[c.rejection_code] || c.rejection_code)}</span></td>
             <td class="ink-2" style="font-size:12.5px">${esc(c.rejection_detail)}</td>
           </tr>
         `).join('')
-      : '<tr><td colspan="4" class="muted">No candidate rules evaluated.</td></tr>';
+      : '<tr><td colspan="4" class="muted">No candidate rules checked.</td></tr>';
 
     const tracesHtml = (data.multi_agent_traces || []).map(t => {
       const msgs = (t.messages || []).map(m => `
@@ -2453,7 +2455,7 @@ function renderRevisions() {
         <td class="mono"><strong>${esc(r.exception_id)} v${esc(r.revision)}</strong><div class="muted" style="font-size:11px">${r.supersedes_revision ? 'supersedes v' + esc(r.supersedes_revision) : 'initial'}</div></td>
         <td>${st}<div class="muted" style="font-size:11.5px">${r.promoted ? 'Promoted' : 'Not promoted'}</div></td>
         <td><div class="mono">${esc(r.supplier_id)} / ${esc(r.sku)}</div><div class="muted" style="font-size:11.5px">${esc(r.supplier_name)}</div></td>
-        <td class="mono">${esc((r.lot_scope || []).join(', ') || '—')}</td>
+        <td class="mono">${esc((r.lot_scope || []).join(', ') || 'None')}</td>
         <td><div>${esc(r.approved_by || 'Pending')}</div><div class="muted mono" style="font-size:11px">${esc(r.bulletin_ref)}</div></td>
         <td class="mono muted" style="font-size:11px">${esc((r.artifact_sha256 || '').slice(0, 14))}…</td>
       </tr>
@@ -2466,7 +2468,7 @@ function renderBulletins() {
   if (!tbody) return;
   const rows = SNAPSHOT.bulletins || [];
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted">No supplier bulletins indexed in Meko KB yet. Complete Step 01 above.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">No supplier bulletins saved yet. Add one in Step 01 above.</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map(b => {
@@ -2492,7 +2494,7 @@ function renderLearnings() {
   if (!tbody) return;
   const rows = SNAPSHOT.alias_mappings || [];
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="muted">No governed intake learnings published yet. Preview a clause in Step 02 before approving.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">No shared intake mappings yet. Check a clause in Step 02 before approving.</td></tr>';
     return;
   }
   tbody.innerHTML = rows.map(m => {
@@ -2593,6 +2595,16 @@ function fillBulletinPreset(kind) {
     document.getElementById('bul-title').value = 'NorthBay 4402 Cross-Reference Revision v2 (Supersedes v1)';
     document.getElementById('bul-from').value = '2026-12-01T00:00:00Z';
     document.getElementById('bul-body').value = '# Supplier Bulletin SUP-XREF-NB-4402 v2\n\nNorthBay Precision Components (SUP-NORTHBAY) supersedes v1 for BRG-4402-SEAL: warehouse shorthand now requires explicit elastomer compound confirmation (NBR vs FKM) before mapping.';
+  } else if (kind === 'prohibited') {
+    document.getElementById('bul-id').value = 'SUP-XREF-PROHIB-01';
+    document.getElementById('bul-ver').value = '1';
+    document.getElementById('bul-sup-ver').value = '';
+    document.getElementById('bul-sup-id').value = 'SUP-NORTHBAY';
+    document.getElementById('bul-sup-name').value = 'NorthBay Precision Components';
+    document.getElementById('bul-sku').value = 'BRG-4402-SEAL';
+    document.getElementById('bul-title').value = 'NorthBay Prohibition Notice for 4402 Shorthand';
+    document.getElementById('bul-from').value = '2026-12-01T00:00:00Z';
+    document.getElementById('bul-body').value = '# Supplier Bulletin SUP-XREF-PROHIB-01 v1\n\nNorthBay Precision Components (SUP-NORTHBAY) prohibits mapping warehouse shorthand "NorthBay 4402 nitrile lip bearing" to canonical SKU BRG-4402-SEAL.';
   }
 }
 
@@ -2603,28 +2615,28 @@ async function submitBulletin(ev) {
   const fd = new FormData(ev.target);
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
-  btn.textContent = 'Indexing in Meko KB…';
+  btn.textContent = 'Saving to Meko KB...';
   banner.className = 'status-line';
-  banner.innerHTML = `<div class="status-line-title">Indexing ${esc(body.bulletin_id)} v${esc(body.version)} in Meko KB…</div><div class="muted">Waiting for indexing completion and SHA-256 artifact binding.</div>`;
+  banner.innerHTML = `<div class="status-line-title">Saving ${esc(body.bulletin_id)} v${esc(body.version)} to Meko KB...</div><div class="muted">Waiting for indexing and SHA-256 verification.</div>`;
   try {
     const res = await fetch('/api/bulletins', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to index supplier bulletin');
+    if (!res.ok) throw new Error(data.error || 'Could not save the supplier bulletin.');
     const isSup = !!body.supersedes_version;
     banner.className = isSup ? 'status-line hold' : 'status-line verified';
     banner.innerHTML = `
-      <div class="status-line-title">${isSup ? 'Activated & superseded prior version' : 'Indexed & verified in Meko KB'}: ${esc(body.bulletin_id)} v${esc(body.version)}</div>
-      <div class="mono muted wrap-any" style="font-size:11.5px">KB document_id=${esc(data.document_id || '')} · artifact_sha256=${esc((data.artifact_sha256 || '').slice(0, 20))}…</div>
+      <div class="status-line-title">${isSup ? 'Saved and replaced the older version' : 'Saved and indexed in Meko KB'}: ${esc(body.bulletin_id)} v${esc(body.version)}</div>
+      <div class="mono muted wrap-any" style="font-size:11.5px">KB doc=${esc((data.document_id || '').slice(0, 14))}... · sha256=${esc((data.artifact_sha256 || '').slice(0, 16))}...</div>
     `;
-    showToast(`Indexed ${body.bulletin_id} v${body.version} in Meko KB.`);
+    showToast(`Saved ${body.bulletin_id} v${body.version} to Meko KB.`);
     await loadSnapshot();
   } catch (e) {
     banner.className = 'status-line rejected';
-    banner.innerHTML = `<div class="status-line-title">Bulletin indexing rejected</div><div>${esc(e.message)}</div>`;
+    banner.innerHTML = `<div class="status-line-title">Could not save bulletin</div><div>${esc(e.message)}</div>`;
     showToast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Index & Activate Bulletin in Meko KB';
+    btn.textContent = 'Save bulletin to Meko KB';
   }
 }
 
@@ -2635,13 +2647,13 @@ async function previewEvidence() {
   const fd = new FormData(form);
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
-  btn.textContent = 'Querying Meko KB…';
+  btn.textContent = 'Checking Meko KB...';
   box.className = 'status-line';
-  box.innerHTML = `<div class="status-line-title">Verifying supporting clause in Meko KB…</div><div class="muted">Checking bound KB document ID and verbatim SHA-256 artifact bytes.</div>`;
+  box.innerHTML = `<div class="status-line-title">Checking this mapping against Meko KB...</div><div class="muted">Confirming the exact clause in the SHA-256 verified bulletin.</div>`;
   try {
     const res = await fetch('/api/learnings/preview-evidence', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Bulletin verification failed');
+    if (!res.ok) throw new Error(data.error || 'Could not verify this mapping.');
     LAST_PREVIEW_STATE = 'verified';
     updateStepper();
     const highlighted = highlightPassage(data.clause_excerpt, [body.source_phrase, body.canonical_sku]);
@@ -2650,7 +2662,7 @@ async function previewEvidence() {
       <div class="evidence-doc" style="margin-bottom:0">
         <div class="doc-header">
           <div class="doc-source-group">
-            <span class="doc-kind">Verified Supporting Clause</span>
+            <span class="doc-kind">Supporting Clause Verified</span>
             <span class="doc-ref">${esc(data.bulletin_id)} v${esc(data.version)}</span>
           </div>
           <span class="doc-stamp verified">Verified</span>
@@ -2658,9 +2670,9 @@ async function previewEvidence() {
         <p class="doc-passage">"${highlighted}"</p>
         <div class="doc-footer">
           <div class="doc-footer-meta mono" style="font-size:11.5px">
-            <span>KB doc <strong>${esc((data.document_id || '').slice(0, 14))}…</strong></span>
-            <span>SHA-256 <strong>${esc((data.artifact_sha256 || '').slice(0, 16))}…</strong></span>
-            <span>Diagnostic score <strong>${esc(data.diagnostic_kb_score)}</strong></span>
+            <span>KB doc <strong>${esc((data.document_id || '').slice(0, 14))}...</strong></span>
+            <span>SHA-256 <strong>${esc((data.artifact_sha256 || '').slice(0, 16))}...</strong></span>
+            <span>Search score <strong>${esc(data.diagnostic_kb_score)}</strong></span>
           </div>
         </div>
       </div>
@@ -2668,22 +2680,23 @@ async function previewEvidence() {
   } catch (e) {
     LAST_PREVIEW_STATE = 'rejected';
     updateStepper();
+    const isProhib = String(e.message || '').includes('prohibited_or_unclear_bulletin_clause');
     box.className = '';
     box.innerHTML = `
       <div class="evidence-doc unavailable" style="margin-bottom:0">
         <div class="doc-header">
           <div class="doc-source-group">
-            <span class="doc-kind">Evidence Verification Rejected</span>
+            <span class="doc-kind">${isProhib ? 'Mapping Blocked by Bulletin Wording' : 'Mapping Check Failed'}</span>
             <span class="doc-ref">${esc(body.evidence_bulletin_id || 'Missing reference')}</span>
           </div>
-          <span class="doc-stamp unavailable">Unavailable</span>
+          <span class="doc-stamp unavailable">${isProhib ? 'Blocked' : 'Missing evidence'}</span>
         </div>
         <p class="doc-passage">${esc(e.message)}</p>
       </div>
     `;
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Preview Supporting Clause in Meko KB';
+    btn.textContent = 'Check this mapping';
   }
 }
 
@@ -2694,27 +2707,27 @@ async function submitLearning(ev) {
   const fd = new FormData(ev.target);
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
-  btn.textContent = 'Verifying & Promoting…';
+  btn.textContent = 'Checking and saving...';
   banner.className = 'status-line';
-  banner.innerHTML = `<div class="status-line-title">Verifying bulletin evidence &amp; promoting learning…</div>`;
+  banner.innerHTML = `<div class="status-line-title">Checking bulletin evidence and saving mapping...</div>`;
   try {
     const res = await fetch('/api/learnings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to publish learning');
+    if (!res.ok) throw new Error(data.error || 'Could not approve this mapping.');
     banner.className = data.promoted ? 'status-line verified' : 'status-line hold';
     banner.innerHTML = `
-      <div class="status-line-title">${data.promoted ? 'Approved & promoted to Meko Collective Memory' : 'Recorded as draft (unpromoted — holds returns)'}: ${esc(body.mapping_id)} v${esc(body.revision)}</div>
-      <div class="mono muted wrap-any" style="font-size:11.5px">artifact_sha256=${esc((data.artifact_sha256 || '').slice(0, 20))}… · promoted=${esc(data.promoted)}</div>
+      <div class="status-line-title">${data.promoted ? 'Approved and shared in Meko memory' : 'Saved as draft (not shared yet, returns stay on hold)'}: ${esc(body.mapping_id)} v${esc(body.revision)}</div>
+      <div class="mono muted wrap-any" style="font-size:11.5px">sha256=${esc((data.artifact_sha256 || '').slice(0, 16))}... · promoted=${esc(data.promoted)}</div>
     `;
-    showToast(`Published learning ${body.mapping_id} v${body.revision}.`);
+    showToast(`Saved mapping ${body.mapping_id} v${body.revision}.`);
     await loadSnapshot();
   } catch (e) {
     banner.className = 'status-line rejected';
-    banner.innerHTML = `<div class="status-line-title">Learning approval rejected</div><div>${esc(e.message)}</div>`;
+    banner.innerHTML = `<div class="status-line-title">Could not approve mapping</div><div>${esc(e.message)}</div>`;
     showToast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Approve & Publish Learning to Meko';
+    btn.textContent = 'Approve and share mapping';
   }
 }
 
@@ -2735,7 +2748,7 @@ async function submitRevision(ev) {
     showToast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Write Revision to Meko';
+    btn.textContent = 'Save rule update to Meko';
   }
 }
 
@@ -2782,15 +2795,15 @@ async function submitReturn(ev) {
     showToast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Run Intake & Independent Evaluator';
+    btn.textContent = 'Run intake and check policy';
   }
 }
 
 async function submitReconcile(did, batchId) {
   const btn = document.getElementById('btn-mark-reconciled');
   const op = (document.getElementById('rec-operator')?.value || 'ops-director-priya').trim();
-  const note = (document.getElementById('rec-note')?.value || 'Reconciled by ops.').trim();
-  if (btn) { btn.disabled = true; btn.textContent = 'Recording…'; }
+  const note = (document.getElementById('rec-note')?.value || 'Checked by ops.').trim();
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
   try {
     const res = await fetch('/api/reconcile', {
       method: 'POST',
@@ -2798,17 +2811,23 @@ async function submitReconcile(did, batchId) {
       body: JSON.stringify({decision_id: did, replay_batch_id: batchId, operator: op, note}),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Reconciliation failed');
-    showToast(`Reconciled ${did} (${data.idempotent_retry ? 'idempotent retry' : 'recorded in YSQL + Meko'}).`);
+    if (!res.ok) throw new Error(data.error || 'Could not save follow-up check.');
+    showToast(`Marked ${did} reconciled (${data.idempotent_retry ? 'already saved' : 'saved in YSQL and Meko'}).`);
     await loadSnapshot();
   } catch (e) {
     showToast(e.message, true);
-    if (btn) { btn.disabled = false; btn.textContent = 'Mark Reconciled'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Mark reconciled'; }
   }
 }
 
 // Delegated event listeners (zero inline JS interpolating stored IDs)
 document.getElementById('inspector-body').addEventListener('click', (ev) => {
+  const tabJump = ev.target.closest('button[data-open-tab]');
+  if (tabJump && tabJump.dataset.openTab) {
+    switchTab(tabJump.dataset.openTab);
+    window.scrollTo(0, 0);
+    return;
+  }
   const techBtn = ev.target.closest('#btn-toggle-tech');
   if (techBtn) {
     const drawer = document.getElementById('tech-drawer');

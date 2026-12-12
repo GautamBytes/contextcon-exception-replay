@@ -825,8 +825,44 @@ def clause_exists_in_artifact(clause_text: str, artifact_text: str) -> bool:
     return clause in art
 
 
+_EXPLICIT_SKU_RE = re.compile(r"\b[A-Z]{2,6}-\d{3,5}-[A-Z0-9-]+\b")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+_PROHIBITIVE_OR_UNCLEAR_RE = re.compile(
+    r"\b("
+    r"prohibit(?:s|ed|ing)?|forbid(?:s|den|ding)?|disallow(?:s|ed|ing)?|ban(?:s|ned|ning)?|"
+    r"do\s+not\s+map|don'?t\s+map|does\s+not\s+map|doesn'?t\s+map|"
+    r"cannot\s+(?:be\s+)?map(?:ped)?|can'?t\s+(?:be\s+)?map(?:ped)?|"
+    r"must\s+not\s+(?:be\s+)?map(?:ped)?|never\s+map(?:ped)?|not\s+(?:be\s+)?mapped|"
+    r"not\s+(?:valid|eligible|approved|confirmed|authorized|supported)|"
+    r"no\s+longer\s+maps?|invalid(?:ate[sd]?)?|revok(?:e[sd]?|ing)|rescind(?:s|ed|ing)?|"
+    r"supersed(?:e[sd]?|ing)|suspend(?:s|ed|ing)?|reject(?:s|ed|ing)?|"
+    r"unclear|ambiguous|unconfirmed|cannot\s+confirm|can'?t\s+confirm|"
+    r"pending\s+(?:engineering|ops|review|confirmation)|under\s+review|"
+    r"requires?\s+(?:explicit|manual|engineering|further|additional)\b[^.;]*\b(?:confirmation|review|verification|approval)|"
+    r"requires?\s+(?:confirmation|manual\s+review)\s+before\s+mapping|"
+    r"manual\s+review\s+required"
+    r")\b",
+    re.I,
+)
+_TARGET_EXCLUDED_RE = re.compile(r"\b(exclud(?:e[sd]?|ing)|not\s+covered|not\s+included)\b", re.I)
+_AFFIRMATIVE_MAPPING_RE = re.compile(
+    r"\b("
+    r"maps?\s+(?:strictly\s+|directly\s+|exclusively\s+|specifically\s+)?to|"
+    r"mapped\s+(?:strictly\s+|directly\s+|exclusively\s+)?to|"
+    r"corresponds?\s+(?:strictly\s+|directly\s+)?to|"
+    r"cross[\s-]?references?\s+(?:strictly\s+|directly\s+)?to|"
+    r"refers?\s+(?:strictly\s+|directly\s+)?to|"
+    r"identifies?\s+(?:as|strictly\s+as)|"
+    r"designates?\s+(?:as|strictly\s+as)|"
+    r"alias\s+for|shorthand\s+for|equivalent\s+to|equals|"
+    r"canonical\s+sku\s+[A-Z0-9-]+"
+    r")\b",
+    re.I,
+)
+
+
 def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tuple[bool, str | None, str]:
-    """Deterministically verify that a retrieved bulletin clause supports the mapping's supplier and part."""
+    """Deterministically verify that a retrieved bulletin clause affirmatively supports the mapping."""
     clause = strip_meko_chunk_headers(clause_text)
     if not clause or len(clause) < 12:
         return False, "unrelated_bulletin_clause", "Retrieved bulletin clause is empty or too short to support mapping."
@@ -868,28 +904,95 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
             f"Bulletin clause does not name supplier {mapping.canonical_supplier_name} ({canon_sup_id}).",
         )
 
-    # 2. Clause must explicitly support the canonical SKU or (part number + required qualifier)
-    has_canon_sku = bool(canon_sku and canon_sku in clause.upper())
+    # 2. Evaluate sentence-by-sentence: reject prohibitions/contradictions/uncertainty targeting this mapping
+    #    and require explicit affirmative mapping wording for canonical_sku (while allowing separate exclusions of other SKUs).
     canon_nums = _extract_part_numbers(canon_sku)
-    clause_nums = _extract_part_numbers(clause)
-    has_part_num = bool(canon_nums and (canon_nums & clause_nums))
 
-    has_req_qual = True
-    if mapping.required_qualifiers:
-        has_req_qual = any(
-            (normalize_phrase(q) in norm_clause if " " in normalize_phrase(q) else (normalize_phrase(q) in clause_tokens or (len(normalize_phrase(q)) >= 4 and normalize_phrase(q) in norm_clause)))
+    def _has_req_qual_in(text_norm: str, toks: set[str]) -> bool:
+        if not mapping.required_qualifiers:
+            return True
+        return any(
+            (
+                normalize_phrase(q) in text_norm
+                if " " in normalize_phrase(q)
+                else (normalize_phrase(q) in toks or (len(normalize_phrase(q)) >= 4 and normalize_phrase(q) in text_norm))
+            )
             for q in mapping.required_qualifiers
             if normalize_phrase(q)
         )
 
-    if not (has_canon_sku or (has_part_num and has_req_qual)):
+    raw_sentences = [
+        s.strip()
+        for s in _SENTENCE_SPLIT_RE.split(clause)
+        if s.strip() and not s.strip().startswith("#")
+    ]
+    has_target_mention = False
+    has_affirmative_support = False
+
+    for sent in raw_sentences:
+        sent_upper = sent.upper()
+        sent_skus = set(_EXPLICIT_SKU_RE.findall(sent_upper))
+        other_skus = {s for s in sent_skus if s != canon_sku}
+        mentions_target_sku = bool(canon_sku and canon_sku in sent_upper)
+        mentions_other_only = bool(other_skus) and not mentions_target_sku
+
+        sent_norm = normalize_phrase(sent)
+        sent_tokens = set(sent_norm.split())
+        sent_nums = _extract_part_numbers(sent)
+        mentions_target_part = (
+            (not mentions_other_only)
+            and bool(canon_nums and (canon_nums & sent_nums))
+            and _has_req_qual_in(sent_norm, sent_tokens)
+        )
+        targets_canon = mentions_target_sku or mentions_target_part
+        if targets_canon:
+            has_target_mention = True
+
+        # Strip explicit exclusions of a *different* SKU inside an otherwise affirmative sentence
+        # (e.g., "maps strictly to BRG-4402-SEAL, excluding BRG-4402-OPEN").
+        sent_for_target = sent
+        for osku in other_skus:
+            sent_for_target = re.sub(
+                rf"\b(?:excluding|except|not)\s+(?:[A-Za-z0-9-]+\s+){{0,3}}{re.escape(osku)}\b",
+                "",
+                sent_for_target,
+                flags=re.I,
+            )
+
+        mentions_mapping_concept = bool(
+            re.search(r"\b(map(?:s|ped|ping)?|shorthand|alias|cross[\s-]?reference)\b", sent_for_target, re.I)
+        )
+        if not mentions_other_only and (targets_canon or mentions_mapping_concept):
+            if _PROHIBITIVE_OR_UNCLEAR_RE.search(sent_for_target):
+                return (
+                    False,
+                    "prohibited_or_unclear_bulletin_clause",
+                    f"Bulletin wording prohibits, contradicts, or leaves mapping to '{canon_sku}' unclear: \"{sent[:140]}\"",
+                )
+            if targets_canon and _TARGET_EXCLUDED_RE.search(sent_for_target):
+                return (
+                    False,
+                    "prohibited_or_unclear_bulletin_clause",
+                    f"Bulletin wording excludes '{canon_sku}' rather than confirming the mapping: \"{sent[:140]}\"",
+                )
+
+        if targets_canon and _AFFIRMATIVE_MAPPING_RE.search(sent_for_target):
+            has_affirmative_support = True
+
+    if not has_target_mention:
         return (
             False,
             "unrelated_bulletin_clause",
             f"Bulletin clause does not cite canonical SKU '{canon_sku}' or matching part/qualifier evidence.",
         )
+    if not has_affirmative_support:
+        return (
+            False,
+            "prohibited_or_unclear_bulletin_clause",
+            f"Bulletin clause mentions '{canon_sku}' but does not affirmatively confirm mapping the warehouse wording to '{canon_sku}'.",
+        )
 
-    return True, None, f"Verified bulletin clause supports {canon_sup_id} / {canon_sku}."
+    return True, None, f"Verified bulletin clause affirmatively supports {canon_sup_id} / {canon_sku}."
 
 
 def find_contradictory_bulletin_keys(
@@ -1045,7 +1148,7 @@ def verify_mapping_bulletin_evidence(
             f"Backing supplier bulletin {bid} v{bver} was superseded by {newer} (effective {gov.bulletin.effective_from if gov else 'now'}); re-review required.",
         )
 
-    # Verify the cited clause verbatim in the SHA-256 artifact AND semantically supporting supplier + part
+    # Verify the cited clause verbatim in the SHA-256 artifact AND affirmative support across both clause and full bulletin
     clause = mapping.evidence_clause_excerpt or ""
     if not clause_exists_in_artifact(clause, matched.artifact_text):
         return (
@@ -1056,6 +1159,9 @@ def verify_mapping_bulletin_evidence(
     sup_ok, sup_code, sup_detail = clause_supports_mapping(clause, mapping)
     if not sup_ok:
         return False, sup_code or "unrelated_bulletin_clause", sup_detail
+    doc_ok, doc_code, doc_detail = clause_supports_mapping(matched.artifact_text, mapping)
+    if not doc_ok:
+        return False, doc_code or "prohibited_or_unclear_bulletin_clause", doc_detail
 
     return True, None, f"Verified active bulletin {bid} v{bver} (doc={b.document_id}, sha={expected_sha[:12]}...)."
 
@@ -1840,6 +1946,7 @@ def resolve_intake_learning(
         "contradictory_duplicate_bulletin",
         "bulletin_artifact_hash_mismatch",
         "backing_bulletin_superseded",
+        "prohibited_or_unclear_bulletin_clause",
         "unrelated_bulletin_clause",
         "missing_verified_bulletin_evidence",
         "bulletin_expired",

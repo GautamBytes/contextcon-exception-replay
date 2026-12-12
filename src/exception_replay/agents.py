@@ -888,7 +888,17 @@ class SupplierPolicyStewardAgent:
                 f"missing_verified_bulletin_evidence: Meko KB search returned no chunks from bound active document_id={b.document_id} for {bid} v{version}."
             )
 
+        # Verify full bulletin text has no contradicting prohibition/uncertainty before trusting any individual chunk
+        doc_ok, doc_code, doc_detail = clause_supports_mapping(target.artifact_text, mapping)
+        if not doc_ok:
+            err_code = doc_code or "prohibited_or_unclear_bulletin_clause"
+            raise ValueError(
+                f"{err_code}: Bulletin {bid} v{version} (doc={b.document_id}) "
+                f"does not affirmatively support {mapping.canonical_supplier_id} / {mapping.canonical_sku} ({doc_detail})."
+            )
+
         rejection_reasons: list[str] = []
+        rejection_codes: list[str] = []
         for hit in bound_hits:
             raw_chunk = str(hit.get("chunk_text") or "")
             clause = strip_meko_chunk_headers(raw_chunk)
@@ -897,6 +907,8 @@ class SupplierPolicyStewardAgent:
                 continue
             sup_ok, sup_code, sup_detail = clause_supports_mapping(clause, mapping)
             if not sup_ok:
+                if sup_code:
+                    rejection_codes.append(sup_code)
                 rejection_reasons.append(f"{sup_code}: {sup_detail}")
                 continue
             raw_score = hit.get("rerank_score")
@@ -917,8 +929,13 @@ class SupplierPolicyStewardAgent:
                 "query": search_q,
             }
 
+        top_code = (
+            "prohibited_or_unclear_bulletin_clause"
+            if "prohibited_or_unclear_bulletin_clause" in rejection_codes
+            else "unrelated_bulletin_clause"
+        )
         raise ValueError(
-            f"unrelated_bulletin_clause: Retrieved chunk(s) from {bid} v{version} (doc={b.document_id}) "
+            f"{top_code}: Retrieved chunk(s) from {bid} v{version} (doc={b.document_id}) "
             f"did not support {mapping.canonical_supplier_id} / {mapping.canonical_sku} "
             f"({'; '.join(rejection_reasons[:3])})."
         )

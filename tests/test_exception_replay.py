@@ -487,6 +487,35 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(r_cont_v2.resolved)
         self.assertEqual(r_cont_v2.reason_code, "contradictory_duplicate_bulletin")
 
+        # 6. Prohibited or unclear mapping wording fails closed even when supplier & canonical SKU appear
+        for label, bad_clause in [
+            (
+                "prohibited",
+                'NorthBay Precision Components (SUP-NORTHBAY) prohibits mapping warehouse shorthand '
+                '"NorthBay 4402 nitrile lip bearing" to canonical SKU BRG-4402-SEAL.',
+            ),
+            (
+                "unclear",
+                'NorthBay Precision Components (SUP-NORTHBAY) notes that mapping "NorthBay 4402 nitrile lip bearing" '
+                'to canonical SKU BRG-4402-SEAL is unclear and pending engineering review.',
+            ),
+        ]:
+            with self.subTest(case=label):
+                bad_body = f"# Bulletin {label}\n\n{bad_clause}\n"
+                bad_sha = hashlib.sha256(bad_body.encode("utf-8")).hexdigest()
+                bad_bul = mk_bul(1, bad_body, bad_sha, doc_id=f"doc-nb-{label}")
+                bad_map = replace(
+                    base_map,
+                    evidence_document_id=f"doc-nb-{label}",
+                    evidence_artifact_sha256=bad_sha,
+                    evidence_clause_excerpt=bad_clause,
+                )
+                _, r_bad = resolve_intake_learning(
+                    raw_req, [wrap(bad_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bad_bul]
+                )
+                self.assertFalse(r_bad.resolved)
+                self.assertEqual(r_bad.reason_code, "prohibited_or_unclear_bulletin_clause")
+
 
 class LiveMekoIntegrationTests(unittest.TestCase):
     TEST_DATAPACK = "exception-replay-pytest-dp"
@@ -899,6 +928,26 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             unrel_map = replace(fake_map, evidence_bulletin_id="SUP-XREF-UNREL-99", evidence_bulletin_version=1)
             with self.assertRaisesRegex(ValueError, "unrelated_bulletin_clause"):
                 steward.record_alias_mapping(unrel_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:13:00Z")
+
+            # Also upload a bulletin that explicitly prohibits mapping to BRG-4402-SEAL -> promotion must be blocked!
+            steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-PROHIB-01",
+                version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title="NorthBay Prohibition Notice for 4402 Shorthand",
+                body_text=(
+                    "# Supplier Bulletin SUP-XREF-PROHIB-01 v1\n\n"
+                    'NorthBay Precision Components (SUP-NORTHBAY) prohibits mapping warehouse shorthand '
+                    '"NorthBay 4402 nitrile lip bearing" to canonical SKU BRG-4402-SEAL.\n'
+                ),
+                effective_from="2026-12-01T00:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+            prohib_map = replace(fake_map, evidence_bulletin_id="SUP-XREF-PROHIB-01", evidence_bulletin_version=1)
+            with self.assertRaisesRegex(ValueError, "prohibited_or_unclear_bulletin_clause"):
+                steward.record_alias_mapping(prohib_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:13:30Z")
 
             # 3. Index bulletin v1 in Meko KB + immutable artifact and preview its exact supporting clause
             v1_clause = (
