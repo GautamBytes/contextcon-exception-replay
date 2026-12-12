@@ -9,7 +9,9 @@ All data is synthetic (ordinary replacement parts: bearings, valves, belts, cera
 
 ## Judge preview
 
-**Interactive preview (read-only capture of a real run).** Open `docs/index.html` in a browser. Start with the fee change from 0% to 15%, then select **Shared learning: waiver to review hold**. The preview includes 15 synthetic returns, the original and superseding bulletin versions, and the audit report produced by the live run.
+[Watch the 4:39 demo](https://gautambytes.github.io/contextcon-exception-replay/watch.html)
+
+[Interactive preview (read-only capture of a real run)](https://gautambytes.github.io/contextcon-exception-replay/). Start with the fee change from 0% to 15%, then select **Shared learning: waiver to review hold**. The preview includes 15 synthetic returns, the original and superseding bulletin versions, and the audit report produced by the live run.
 
 For a live demo with Meko only, install the local Meko binary using [step 1](#step-1-download--checksum-verify-official-local-meko-isolated-to-meko-runtime). From the repo root, run:
 

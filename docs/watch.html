@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; media-src https://github.com https://release-assets.githubusercontent.com; base-uri 'none'">
+  <title>Exception Replay | ContextCon Demo</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.55 system-ui, sans-serif; background: #101626; color: #e9efff; }
+    body { margin: 0; }
+    main { max-width: 1050px; margin: auto; padding: clamp(18px, 5vw, 54px); }
+    h1 { margin: 12px 0 0; font-size: clamp(30px, 5vw, 52px); line-height: 1.1; }
+    p { color: #b8c5e2; }
+    video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #080d18; }
+    .screen { margin-top: 22px; overflow: hidden; border: 1px solid #394665; border-radius: 12px; }
+    nav { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 20px; }
+    a { color: #adc0ff; text-underline-offset: .18em; }
+    a:focus-visible { outline: 2px solid #adc0ff; outline-offset: 4px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Exception Replay</h1>
+    <p>ContextCon Best Auditability demo. Runtime 4:39.</p>
+    <div class="screen">
+      <video controls playsinline preload="metadata" aria-label="Exception Replay demo video">
+        <source src="https://github.com/GautamBytes/contextcon-exception-replay/releases/download/contextcon-demo/exception-replay.mp4" type="video/mp4">
+      </video>
+    </div>
+    <nav aria-label="Demo links">
+      <a href="./">Interactive preview (read-only capture of a real run)</a>
+      <a href="https://github.com/GautamBytes/contextcon-exception-replay">Source repository</a>
+      <a href="https://github.com/GautamBytes/contextcon-exception-replay/releases/download/contextcon-demo/exception-replay.mp4">Download the MP4</a>
+    </nav>
+  </main>
+</body>
+</html>
