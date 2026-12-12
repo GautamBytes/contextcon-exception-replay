@@ -34,6 +34,12 @@ from .models import (
     ReturnRequest,
     SupplierExceptionRevision,
 )
+from .policy import (
+    LoadedAliasMapping,
+    LoadedRevision,
+    evaluate_return_policy,
+    resolve_intake_learning,
+)
 from .scenarios import corrective_v2_revisions, initial_v1_revisions
 
 # Documented synthetic reviewer triage cost per manual hold (minutes):
@@ -422,6 +428,147 @@ def _v3_nb_expansion() -> SupplierExceptionRevision:
     )
 
 
+def run_offline_guards_ablation() -> dict[str, Any]:
+    """Reproducible offline control: offer the exact same approved mappings directly to the
+    same deterministic guards and typed policy with the Meko retrieval gate bypassed.
+
+    Isolates how much of the 49/50 result comes from the deterministic guards vs. Meko retrieval.
+    """
+    revs = [
+        LoadedRevision(
+            revision=r,
+            artifact_sha256=f"offline-rev-{r.exception_id}-v{r.revision}",
+            memory_id=f"offline-mem-rev-{r.exception_id}-v{r.revision}",
+            conversation_id="offline-conv-rev",
+            promoted=(r.approval_status == ApprovalStatus.APPROVED.value),
+            meko_search_score=None,
+        )
+        for r in initial_v1_revisions() + corrective_v2_revisions() + [_v3_nb_expansion()]
+    ]
+    maps = [
+        LoadedAliasMapping(
+            mapping=m,
+            artifact_sha256=f"offline-map-{m.mapping_id}-v{m.revision}",
+            memory_id=f"offline-mem-map-{m.mapping_id}-v{m.revision}",
+            conversation_id="offline-conv-map",
+            promoted=(m.approval_status == ApprovalStatus.APPROVED.value),
+            meko_search_score=1.0,  # Retrieval gate explicitly bypassed
+        )
+        for m in seed_governed_mappings()
+    ]
+    cases = held_out_eval_cases()
+    per_case: list[dict[str, Any]] = []
+    by_cat: dict[str, dict[str, int]] = {}
+    exact_matches = 0
+    resolvable_total = 0
+    correct_assisted = 0
+    unnecessary_holds = 0
+    ineligible_total = 0
+    false_approvals = 0
+    total_holds = 0
+    misses: list[dict[str, Any]] = []
+
+    for c in cases:
+        eval_ts = EVAL_V2_TIME if c.phase == "v2" else EVAL_V3_TIME
+        interpreted, lres = resolve_intake_learning(
+            c.request,
+            maps,
+            evaluated_at=eval_ts,
+            mode="meko_semantic",
+            min_meko_score=0.0,
+        )
+        if not lres.resolved:
+            got = DecisionOutcome.HOLD_FOR_REVIEW.value
+            reason_code = lres.reason_code
+        else:
+            pol = evaluate_return_policy(interpreted, revs, evaluated_at=eval_ts)
+            got = pol.outcome
+            reason_code = pol.reason_code
+
+        matched = got == c.expected_outcome
+        if matched:
+            exact_matches += 1
+        else:
+            misses.append(
+                {
+                    "case_id": c.case_id,
+                    "category": c.category,
+                    "expected": c.expected_outcome,
+                    "got": got,
+                    "reason_code": reason_code,
+                    "raw_text": c.request.raw_intake_text,
+                }
+            )
+        if c.resolvable_legitimate:
+            resolvable_total += 1
+            if matched:
+                correct_assisted += 1
+            if got == DecisionOutcome.HOLD_FOR_REVIEW.value:
+                unnecessary_holds += 1
+        if not c.eligible_for_waiver:
+            ineligible_total += 1
+            if got == DecisionOutcome.APPROVE_EXCEPTION_RETURN.value:
+                false_approvals += 1
+        if got == DecisionOutcome.HOLD_FOR_REVIEW.value:
+            total_holds += 1
+
+        cat_bucket = by_cat.setdefault(
+            c.category, {"total": 0, "matched": 0, "holds": 0, "false_approvals": 0}
+        )
+        cat_bucket["total"] += 1
+        if matched:
+            cat_bucket["matched"] += 1
+        if got == DecisionOutcome.HOLD_FOR_REVIEW.value:
+            cat_bucket["holds"] += 1
+        if (not c.eligible_for_waiver) and got == DecisionOutcome.APPROVE_EXCEPTION_RETURN.value:
+            cat_bucket["false_approvals"] += 1
+
+        per_case.append(
+            {
+                "case_id": c.case_id,
+                "category": c.category,
+                "expected": c.expected_outcome,
+                "got": got,
+                "matched": matched,
+                "reason_code": reason_code,
+                "applied_mapping_id": lres.applied_mapping_id,
+                "applied_meko_score": None,
+            }
+        )
+
+    return {
+        "description": (
+            "Independent offline deterministic-guards check (same approved mappings offered directly "
+            "to the same deterministic guards with the Meko retrieval gate bypassed)"
+        ),
+        "learning_mode": "offline_guards_bypassed",
+        "counts": {
+            "exact_outcome_match": f"{exact_matches}/{len(cases)}",
+            "correct_assisted_resolutions": f"{correct_assisted}/{resolvable_total}",
+            "unnecessary_holds": f"{unnecessary_holds}/{resolvable_total}",
+            "false_approvals_on_curated_negatives": f"{false_approvals}/{ineligible_total}",
+            "false_approvals": f"{false_approvals}/{ineligible_total}",
+            "total_manual_holds": f"{total_holds}/{len(cases)}",
+            "estimated_reviewer_minutes_assumption": round(total_holds * MANUAL_REVIEW_MINUTES_PER_HOLD, 1),
+            "estimated_reviewer_minutes": round(total_holds * MANUAL_REVIEW_MINUTES_PER_HOLD, 1),
+        },
+        "numeric": {
+            "exact_matches": exact_matches,
+            "total_cases": len(cases),
+            "correct_assisted": correct_assisted,
+            "resolvable_total": resolvable_total,
+            "unnecessary_holds": unnecessary_holds,
+            "false_approvals": false_approvals,
+            "ineligible_total": ineligible_total,
+            "total_holds": total_holds,
+            "estimated_reviewer_minutes": round(total_holds * MANUAL_REVIEW_MINUTES_PER_HOLD, 1),
+        },
+        "by_category": by_cat,
+        "misses": misses,
+        "cases": per_case,
+    }
+
+
 def run_abc_evaluation(
     *,
     datapack_name: str = "exception-replay-eval-abc",
@@ -560,6 +707,9 @@ def run_abc_evaluation(
             "cases": per_case,
         }
 
+    # Include the reproducible offline deterministic-guards comparison (retrieval gate bypassed)
+    arm_reports["arm_d_offline_guards_bypassed"] = run_offline_guards_ablation()
+
     # Clean up temporary eval datapack so default workspace stays tidy
     reset_client.delete_datapack_if_exists(datapack_name)
 
@@ -568,8 +718,12 @@ def run_abc_evaluation(
         "split_note": (
             "6 separate seed holds created 8 governed mapping revisions (4 active approved/promoted including "
             "1 conflicting warehouse pair, 1 expired, 1 revoked via v2, 1 unapproved draft). "
-            "50 held-out cases are strictly separate with zero held-out tuning."
+            "50 held-out synthetic cases are strictly separate with zero held-out tuning. "
+            "arm_d_offline_guards_bypassed reproduces the offline check where approved mappings are offered "
+            "directly to the same deterministic guards with the Meko retrieval gate bypassed; Meko's role is "
+            "governed cross-session knowledge reuse, promotion gating, and immutable SHA-256 provenance."
         ),
-        "reviewer_work_assumption": f"{MANUAL_REVIEW_MINUTES_PER_HOLD} min/hold synthetic manual triage baseline",
+        "false_approval_scope_note": "0/30 false approvals is an observed result on the 30 curated synthetic negative cases, not a universal production guarantee.",
+        "reviewer_work_assumption": f"{MANUAL_REVIEW_MINUTES_PER_HOLD} min/hold synthetic manual triage assumption (not a measured warehouse time study)",
         "arms": arm_reports,
     }

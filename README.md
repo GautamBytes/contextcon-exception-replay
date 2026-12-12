@@ -87,44 +87,55 @@ YUGABYTE_YSQLSH=/path/to/yugabyte/bin/ysqlsh YUGABYTE_PORT=5433 YUGABYTE_SCHEMA=
 YUGABYTE_YSQLSH=/path/to/yugabyte/bin/ysqlsh YUGABYTE_PORT=5433 YUGABYTE_SCHEMA=exception_replay_demo \
   PYTHONPATH=src python3 -m exception_replay.cli reconcile --decision-id DEC-RET-0002 --note "Credit memo reconciled"
 
-# Reproducible 50-case held-out A/B/C evaluation of governed shared learning (no LLM keys):
+# Reproducible 50-case synthetic evaluation (live Meko A/B/C + offline deterministic-guards check with retrieval bypassed):
 PYTHONPATH=src python3 -m exception_replay.cli eval-abc
+
+# Standalone offline deterministic-guards ablation (<1s, retrieval gate bypassed):
+PYTHONPATH=src python3 -m exception_replay.cli eval-abc --offline-only
 
 # Fail-closed Meko dependency failure proof:
 PYTHONPATH=src python3 -m exception_replay.cli test-fault --decision-id DEC-RET-FAULT-01 --closed-port 17799
 
-# Hardened live Operator UI (http://127.0.0.1:8787, same-origin JSON writes, survives browser reload):
+# Hardened live Operator UI (http://127.0.0.1:8787, same-origin JSON writes, survives browser reload;
+# note: the browser Replay button runs full replay, while YugabyteDB selective replay/resume runs via CLI `yb-replay`):
 PYTHONPATH=src python3 -m exception_replay.cli serve-ui --port 8787
 
-# Full automated test suite (13 tests: policy, governed learning, live Meko, UI hardening, selective YSQL replay, crash/resume & reconciliation):
+# Full automated test suite (14 tests: policy, governed learning, offline ablation, live Meko, UI hardening, selective YSQL replay, crash/resume & reconciliation):
 python3 -m unittest tests/test_exception_replay.py -v
 ```
 
 ---
 
-## Governed Shared Learning & Fair 50-Case Held-Out A/B/C Evaluation
+## Governed Shared Learning & Honest 50-Case Synthetic Evaluation
 
-When a warehouse return note uses unfamiliar supplier/part wording, intake records an explicit `HOLD_FOR_REVIEW` preserving the raw text. After an operator approves a scoped `IntakeAliasMapping` (supplier, warehouse scope, canonical SKU, validity window, verifiable `supplier_evidence_ref`) and promotes it to Meko Collective Memory, fresh independent sessions retrieve and apply that learning to held-out paraphrases while still enforcing exact authenticated part/lot/policy rules (conflicting, near-match, cross-supplier, expired, unapproved, or revoked mappings fail closed).
+When a warehouse return note uses unfamiliar supplier/part wording, intake records an explicit `HOLD_FOR_REVIEW` preserving the raw text. After an operator approves a scoped `IntakeAliasMapping` (supplier, warehouse scope, canonical SKU, validity window, verifiable `supplier_evidence_ref`) and promotes it to Meko Collective Memory, fresh independent sessions reuse that approved mapping on held-out paraphrases while deterministic typed policy still controls all waivers.
 
-Reproducible evaluation (`eval-abc`, [docs/eval-abc-results.json](docs/eval-abc-results.json)) over **50 held-out cases** (strictly separated from 6 seed holds with zero held-out tuning; synthetic manual triage baseline `3.5 min/hold`):
+**Honest attribution of Meko's role**: Meko provides **governed knowledge reuse across sessions**—durable shared memory, verified operator `memory_promote` gating, immutable SHA-256 artifacts, and cross-agent provenance. We explicitly do **not** claim Meko's semantic reranker alone outperformed deterministic guards: an independent reproducible offline check (`eval-abc --offline-only`) that offers the same approved mappings directly to the same deterministic guards with the Meko retrieval gate bypassed scores the exact same **`49/50`** with the exact same sole miss (`EVAL-020`).
 
-| Arm | Exact Outcome Match | Correct Assisted Resolutions | Unnecessary Holds | False Approvals | Total Manual Holds | Est. Reviewer Time |
+Reproducible evaluation (`eval-abc`, [docs/eval-abc-results.json](docs/eval-abc-results.json)) over **50 held-out synthetic cases** (strictly separated from 6 seed holds with zero held-out tuning):
+
+| Arm | Exact Outcome Match | Correct Assisted Resolutions | Unnecessary Holds | False Approvals *(on curated negatives)* | Total Manual Holds | Est. Reviewer Time *(assumption: 3.5 min/hold)* |
 |---|---:|---:|---:|---:|---:|---:|
-| **A**: Deterministic normalized exact lookup (same approved facts) | `26/50` | `2/26` | `24/26` | `0/30` | `48/50` | `168.0 min` |
+| **A**: Normalized exact lookup (same approved facts) | `26/50` | `2/26` | `24/26` | `0/30` | `48/50` | `168.0 min` |
 | **B**: Current workflow with learned mappings disabled | `24/50` | `0/26` | `26/26` | `0/30` | `50/50` | `175.0 min` |
-| **C**: Meko Collective Memory governed learning enabled | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5 min` |
+| **C**: Full Meko workflow (governed shared learning enabled) | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5 min` |
+| **Offline check**: Approved mappings offered directly to the same deterministic guards (Meko retrieval gate bypassed) | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5 min` |
 
-*Honest reporting note*: Arm C has 1 conservative miss (`EVAL-020`: `"ValveCraft 8810 brass check valve surplus stock return"` triggered the cross-supplier `"surplus"` entity guard and held for review instead of returning `STANDARD_POLICY_RETURN`—retained intentionally without tuning on the held-out set).*
+*Scope & caveats*:
+- **`0/30` false approvals** is the observed result on the **30 curated synthetic negative cases** (near-matches, cross-supplier collisions, ambiguous/missing evidence, expired/revoked/draft/conflicting mappings), not a universal guarantee on arbitrary unseen text.
+- **`3.5 minutes per hold`** is a documented **synthetic assumption** for manual triage effort, not a measured warehouse time study.
+- **Sole miss (`EVAL-020`)**: Both Arm C and the offline deterministic-guards check conservatively held `"ValveCraft 8810 brass check valve surplus stock return"` because the `"surplus"` cross-supplier entity guard triggered instead of returning `STANDARD_POLICY_RETURN` (retained intentionally without tuning on the held-out set).
 
 ---
 
-## Core Policy & Trust-Boundary Guarantees
-- **Verified promotion + approver metadata**: An `approved` revision only authorizes waivers when Meko's `promoted_memories` store confirms promotion and both `approved_by` and `approved_at` are valid. Incomplete/partial publications fail closed (`HOLD_FOR_REVIEW`).
-- **Effective-date precedence**: Pre-effective future revisions (`effective_from > evaluated_at`) never hide or retire a currently active `v1` revision early.
-- **No fallback behind revocations**: Effective `revoked` revisions immediately retire older approvals without falling back to `v1`.
+## Core Policy, Identity & Replay Trust-Boundary Guarantees
+- **Verified promotion + approver metadata**: An `approved` revision or learning mapping only takes effect when Meko's `promoted_memories` store confirms promotion and valid `approved_by` / `approved_at` (plus `supplier_evidence_ref` for learnings) exist. Incomplete/partial publications fail closed (`HOLD_FOR_REVIEW`).
+- **Effective-date precedence & no revocation fallback**: Pre-effective future revisions (`effective_from > evaluated_at`) never hide a currently active `v1`; effective `revoked` revisions retire older approvals permanently without fallback.
 - **Contradictory duplicate revisions**: Conflicting artifacts sharing the same `(exception_id, revision)` deterministically trigger `HOLD_FOR_REVIEW`.
-- **Consistent replay timing**: Replay evaluates original immutable intake inputs against policy effective at the replay timestamp (so a newly effective `v3` expanding scope works consistently while historical `v1` artifacts stay byte-identical).
-- **Hardened local Operator UI**: Browser writes enforce `Content-Type: application/json`, loopback same-origin (`Host`, `Origin`/`Referer`, `Sec-Fetch-Site`), strict ID/date/quantity validation, and delegated `data-decision-id` click listeners (zero inline `onclick` interpolation).
+- **Ambiguous parts & conflicting intake identity regressions**: Separate unit regressions verify that intakes naming multiple part numbers (e.g., `"NB sealed 4402 or 4403 nitrile bearing"` or `"Possibly part 4403"` alongside an exact `raw_part_text`) or supplying structured `supplier_id`/`sku` that contradicts a learned mapping fail closed without overwriting intake identity in both semantic and exact-lookup modes.
+- **Wrong-workspace resume & strict replay completion regressions**: Separate YugabyteDB integration regressions verify that attempting to resume a checkpointed replay job from a different datapack is rejected without mutating job state, and `mark_replay_job_completed` refuses to mark a job `COMPLETED` while any frozen candidate remains unacknowledged or lacks Meko replay evidence.
+- **Consistent replay timing & path distinction**: Replay evaluates immutable original intake inputs against policy effective at the replay timestamp (preserving `v1` artifacts byte-for-byte). In the current build, the browser **Replay** button runs full replay (`AuditReplayAgent.replay_decisions`), while YugabyteDB selective replay, interruption checkpointing, and resume run via CLI `yb-replay` (`--resume-job-id`).
+- **Hardened local Operator UI**: Browser writes enforce `Content-Type: application/json`, loopback same-origin (`Host`, `Origin`/`Referer`, `Sec-Fetch-Site`), strict ID/date/quantity validation, and delegated `data-*` click listeners (zero inline `onclick` interpolation).
 
 ## Documentation & Evidence
 - Architecture & dataflow: [docs/architecture.md](docs/architecture.md)

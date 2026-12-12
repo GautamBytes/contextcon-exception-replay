@@ -21,6 +21,7 @@ from exception_replay.agents import (  # noqa: E402
     ReturnsIntakeAgent,
     SupplierPolicyStewardAgent,
 )
+from exception_replay.eval_harness import run_offline_guards_ablation  # noqa: E402
 from exception_replay.meko_client import (  # noqa: E402
     MekoMCPClient,
     ensure_meko_running,
@@ -324,6 +325,14 @@ class PolicyUnitTests(unittest.TestCase):
         )
         self.assertFalse(res_conf.resolved)
         self.assertEqual(res_conf.reason_code, "conflicting_learned_mappings")
+
+    def test_offline_guards_ablation_reproduces_49_of_50(self) -> None:
+        offline = run_offline_guards_ablation()
+        self.assertEqual(offline["counts"]["exact_outcome_match"], "49/50")
+        self.assertEqual(offline["counts"]["correct_assisted_resolutions"], "25/26")
+        self.assertEqual(offline["counts"]["unnecessary_holds"], "1/26")
+        self.assertEqual(offline["counts"]["false_approvals"], "0/30")
+        self.assertEqual([m["case_id"] for m in offline["misses"]], ["EVAL-020"])
 
 
 class LiveMekoIntegrationTests(unittest.TestCase):

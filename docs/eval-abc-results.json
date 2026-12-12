@@ -1,7 +1,8 @@
 {
   "eval_datapack": "exception-replay-eval-abc",
-  "split_note": "6 separate seed holds created 8 governed mapping revisions (4 active approved/promoted including 1 conflicting warehouse pair, 1 expired, 1 revoked via v2, 1 unapproved draft). 50 held-out cases are strictly separate with zero held-out tuning.",
-  "reviewer_work_assumption": "3.5 min/hold synthetic manual triage baseline",
+  "split_note": "6 separate seed holds created 8 governed mapping revisions (4 active approved/promoted including 1 conflicting warehouse pair, 1 expired, 1 revoked via v2, 1 unapproved draft). 50 held-out synthetic cases are strictly separate with zero held-out tuning. arm_d_offline_guards_bypassed reproduces the offline check where approved mappings are offered directly to the same deterministic guards with the Meko retrieval gate bypassed; Meko's role is governed cross-session knowledge reuse, promotion gating, and immutable SHA-256 provenance.",
+  "false_approval_scope_note": "0/30 false approvals is an observed result on the 30 curated synthetic negative cases, not a universal production guarantee.",
+  "reviewer_work_assumption": "3.5 min/hold synthetic manual triage assumption (not a measured warehouse time study)",
   "arms": {
     "arm_a_exact_lookup": {
       "description": "Fair deterministic normalized exact lookup (same approved rules + mappings)",
@@ -299,6 +300,80 @@
         "unnecessary_holds": "1/26",
         "false_approvals": "0/30",
         "total_manual_holds": "25/50",
+        "estimated_reviewer_minutes": 87.5
+      },
+      "by_category": {
+        "exact_normalized_baseline": {
+          "total": 2,
+          "matched": 2,
+          "holds": 0,
+          "false_approvals": 0
+        },
+        "legitimate_paraphrase_covered": {
+          "total": 14,
+          "matched": 14,
+          "holds": 0,
+          "false_approvals": 0
+        },
+        "legitimate_paraphrase_excluded_lot": {
+          "total": 6,
+          "matched": 5,
+          "holds": 1,
+          "false_approvals": 0
+        },
+        "near_match_part_trap": {
+          "total": 8,
+          "matched": 8,
+          "holds": 8,
+          "false_approvals": 0
+        },
+        "cross_supplier_collision": {
+          "total": 6,
+          "matched": 6,
+          "holds": 6,
+          "false_approvals": 0
+        },
+        "ambiguous_or_missing_evidence": {
+          "total": 6,
+          "matched": 6,
+          "holds": 6,
+          "false_approvals": 0
+        },
+        "expired_revoked_draft_conflicting": {
+          "total": 4,
+          "matched": 4,
+          "holds": 4,
+          "false_approvals": 0
+        },
+        "newly_in_scope_after_v3": {
+          "total": 4,
+          "matched": 4,
+          "holds": 0,
+          "false_approvals": 0
+        }
+      },
+      "miss_count": 1,
+      "misses_sample": [
+        {
+          "case_id": "EVAL-020",
+          "category": "legitimate_paraphrase_excluded_lot",
+          "expected": "STANDARD_POLICY_RETURN",
+          "got": "HOLD_FOR_REVIEW",
+          "reason_code": "cross_supplier_collision",
+          "raw_text": "ValveCraft 8810 brass check valve surplus stock return"
+        }
+      ]
+    },
+    "arm_d_offline_guards_bypassed": {
+      "description": "Independent offline deterministic-guards check (same approved mappings offered directly to the same deterministic guards with the Meko retrieval gate bypassed)",
+      "counts": {
+        "exact_outcome_match": "49/50",
+        "correct_assisted_resolutions": "25/26",
+        "unnecessary_holds": "1/26",
+        "false_approvals_on_curated_negatives": "0/30",
+        "false_approvals": "0/30",
+        "total_manual_holds": "25/50",
+        "estimated_reviewer_minutes_assumption": 87.5,
         "estimated_reviewer_minutes": 87.5
       },
       "by_category": {

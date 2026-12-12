@@ -14,7 +14,7 @@ from .agents import (
     ReturnsIntakeAgent,
     SupplierPolicyStewardAgent,
 )
-from .eval_harness import run_abc_evaluation
+from .eval_harness import run_abc_evaluation, run_offline_guards_ablation
 from .meko_client import (
     DEFAULT_DATAPACK_NAME,
     DEFAULT_PORT,
@@ -323,6 +323,22 @@ def cmd_record_learning(args: argparse.Namespace) -> int:
 
 
 def cmd_eval_abc(args: argparse.Namespace) -> int:
+    if getattr(args, "offline_only", False):
+        offline = run_offline_guards_ablation()
+        payload = (
+            offline
+            if args.full_json
+            else {
+                "description": offline["description"],
+                "counts": offline["counts"],
+                "by_category": offline["by_category"],
+                "miss_count": len(offline["misses"]),
+                "misses": offline["misses"],
+            }
+        )
+        _print_json(payload)
+        return 0
+
     data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
     report = run_abc_evaluation(datapack_name=args.eval_datapack, data_dir=data_dir)
     if args.full_json:
@@ -331,6 +347,7 @@ def cmd_eval_abc(args: argparse.Namespace) -> int:
         compact = {
             "eval_datapack": report["eval_datapack"],
             "split_note": report["split_note"],
+            "false_approval_scope_note": report["false_approval_scope_note"],
             "reviewer_work_assumption": report["reviewer_work_assumption"],
             "arms": {
                 k: {
@@ -602,8 +619,9 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--effective-until", default="2027-03-31T23:59:59Z")
     rl.set_defaults(func=cmd_record_learning)
 
-    ev = sub.add_parser("eval-abc", help="Run fair 50-case held-out A/B/C shared-learning evaluation on live Meko")
+    ev = sub.add_parser("eval-abc", help="Run fair 50-case held-out A/B/C + offline-guards ablation evaluation")
     ev.add_argument("--eval-datapack", default="exception-replay-eval-abc")
+    ev.add_argument("--offline-only", action="store_true", help="Run only the offline deterministic-guards check (retrieval gate bypassed)")
     ev.add_argument("--full-json", action="store_true")
     ev.set_defaults(func=cmd_eval_abc)
 

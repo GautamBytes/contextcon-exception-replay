@@ -57,7 +57,7 @@ PYTHONPATH=src python3 -m exception_replay.cli test-fault --decision-id DEC-RET-
 ```
 Result: `run_state="DEPENDENCY_FAILED"`, `outcome="HOLD_FOR_REVIEW"`, `applied_exception=null`.
 
-## 6. Automated Test Suite (13 / 13 Passing — Full Dual-Backend & Lightweight Meko-Only)
+## 6. Automated Test Suite (14 / 14 Passing — Full Dual-Backend & Lightweight Meko-Only)
 
 Command (full Meko + live YugabyteDB YSQL):
 ```sh
@@ -65,31 +65,35 @@ YUGABYTE_YSQLSH=/path/to/yugabyte-2026.1.3.2/bin/ysqlsh YUGABYTE_HOST=127.0.0.1 
   PYTHONPATH=src python3 -m unittest tests/test_exception_replay.py -v
 ```
 
-Result: **Ran 13 tests in 26.749s — OK**:
-- **Policy & Governed Learning unit regressions (8)**: unpromoted/unattributed approval hold, effective `v2` revocation retiring `v1` without fallback, pre-effective future `v2` not hiding live `v1`, contradictory duplicate revision hold, `v2` lot narrowing, near-match SKU/supplier rejection, missing/ambiguous/draft/expired/conflicting checks, and governed learning fail-closed guardrails (paraphrase resolution, unpromoted fail-closed, near-match qualifier conflict, cross-supplier collision, effective revocation without fallback, conflicting mappings hold).
+- **Policy, Governed Learning & Offline Ablation unit regressions (9)**: unpromoted/unattributed approval hold, effective `v2` revocation retiring `v1` without fallback, pre-effective future `v2` not hiding live `v1`, contradictory duplicate revision hold, `v2` lot narrowing, near-match SKU/supplier rejection, missing/ambiguous/draft/expired/conflicting checks, governed learning fail-closed guardrails (**including separate subtests for ambiguous part numbers `"4402 or 4403"` / `"Possibly part 4403"` and conflicting structured `supplier_id`/`sku` evidence in both semantic and exact-lookup modes**), and the reproducible offline deterministic-guards ablation (`49/50`, `25/26`, `0/30` on curated negatives, sole miss `EVAL-020`).
 - **Live Meko integration test (1)**: 13/3/5 gate, Meko server restart, post-restart `v2` enforcement, newly effective `v3` expansion restoring `DEC-RET-0002` (0% fee under `v3`) while preserving `v1` artifact, expired `EXC-TP-220` labeled `EXPIRED` in report, hardened Operator UI (HTTP 415/403/400 + zero `onclick=`), live messy-intake hold → operator approval/promotion (`MAP-NB-4402-WH01`) → fresh session held-out paraphrase resolution with audit trace & verified SHA-256 learning artifact → near-match hold, and fail-closed fault check.
 - **Live YugabyteDB YSQL integration tests (4)**:
   1. Parameterized schema creation, snapshot sync, SQL affected-decision query, durable `mark_reconciled` transition.
   2. Two-batch `DISTINCT ON (decision_id)` live queue deduplication (preserving both historical replay batches while clearing resolved `DEC-RET-0002` and keeping today's follow-up queue at 3).
-  3. **Selective-vs-full replay equivalence (`v2` narrowing & `v3` expansion)**: parameterized selective YSQL skipped unrelated ValveCraft/BeltLine/ThermaPro decisions while selecting `DEC-RET-0013` (previously `STANDARD_POLICY_RETURN`, `applied_exception_id=NULL`) and unresolved raw holds (`DEC-RET-RAW-14`), achieving **100% exact outcome equivalence** against full replay on `v2` narrowing (`["DEC-RET-0002", "DEC-RET-0003"]`) and `v3` expansion (`["DEC-RET-0003", "DEC-RET-0013"]` with `DEC-RET-0013` newly promoted to `APPROVE_EXCEPTION_RETURN` under `v3`), plus verified `full_fallback` when scope is broad or YSQL index is incomplete.
-  4. **Crash/resume across the vulnerable Meko-write / SQL-ack boundary & live operator reconciliation**: injected a controlled crash after Meko write and before SQL ack on `DEC-RET-0002` of job `ybjob-crash-proof`, verified YSQL checkpoint `RUNNING` (`DEC-RET-0001=COMPLETED`, `0002=PENDING`, `0003=PENDING`), recorded a newer post-crash `v3` revision before resuming, and verified resume finished `COMPLETED` with `already_completed_count=1`, `reused_existing_meko_count=1`, `replayed_now_count=1`, frozen `v2` snapshot preserved (`impacted=["DEC-RET-0002", "DEC-RET-0003"]`), **zero duplicate Meko conversations**, **zero skipped decisions**, plus live `reconcile_decision_with_evidence` writing verifiable Meko `ops_reconciliation` artifacts and returning `idempotent_retry=True` on retry (both Python and `POST /api/reconcile` HTTP with 403 cross-origin check).
+  3. **Selective-vs-full replay equivalence (`v2` narrowing & `v3` expansion)** via CLI/API `replay_with_ysql_checkpoint`: parameterized selective YSQL skipped unrelated ValveCraft/BeltLine/ThermaPro decisions while selecting `DEC-RET-0013` (previously `STANDARD_POLICY_RETURN`, `applied_exception_id=NULL`) and unresolved raw holds (`DEC-RET-RAW-14`), achieving **100% exact outcome equivalence** against full replay on `v2` narrowing (`["DEC-RET-0002", "DEC-RET-0003"]`) and `v3` expansion (`["DEC-RET-0003", "DEC-RET-0013"]` with `DEC-RET-0013` newly promoted to `APPROVE_EXCEPTION_RETURN` under `v3`), plus verified `full_fallback` when scope is broad or YSQL index is incomplete.
+  4. **Crash/resume across the vulnerable Meko-write / SQL-ack boundary, wrong-workspace resume rejection, completion enforcement & live operator reconciliation**: injected a controlled crash after Meko write and before SQL ack on `DEC-RET-0002` of job `ybjob-crash-proof`, verified YSQL checkpoint `RUNNING` (`DEC-RET-0001=COMPLETED`, `0002=PENDING`, `0003=PENDING`), **verified resuming from a different datapack raises `ValueError` without mutating job state and `mark_replay_job_completed` raises `YugabyteIndexError` while items remain unacknowledged**, recorded a newer post-crash `v3` revision before resuming, and verified resume finished `COMPLETED` with `already_completed_count=1`, `reused_existing_meko_count=1`, `replayed_now_count=1`, frozen `v2` snapshot preserved (`impacted=["DEC-RET-0002", "DEC-RET-0003"]`), **zero duplicate Meko conversations**, **zero skipped decisions**, plus live `reconcile_decision_with_evidence` writing verifiable Meko `ops_reconciliation` artifacts and returning `idempotent_retry=True` on retry (both Python and `POST /api/reconcile` HTTP with 403 cross-origin check).
 
-## 7. Reproducible 50-Case Held-Out A/B/C Evaluation (`eval-abc`)
+## 7. Reproducible 50-Case Synthetic Evaluation & Offline Ablation (`eval-abc`)
 
-Command:
+Commands:
 ```sh
 PYTHONPATH=src python3 -m exception_replay.cli eval-abc > docs/eval-abc-results.json
+PYTHONPATH=src python3 -m exception_replay.cli eval-abc --offline-only
 ```
 
-Split: 6 separate seed holds created 8 governed mapping revisions (4 active approved/promoted including 1 conflicting warehouse pair, 1 expired, 1 revoked via `v2`, 1 unapproved draft). 50 held-out cases across 8 categories (zero held-out tuning; synthetic manual triage baseline `3.5 min/hold`). Saved artifact: [eval-abc-results.json](eval-abc-results.json).
+Split: 6 separate seed holds created 8 governed mapping revisions (4 active approved/promoted including 1 conflicting warehouse pair, 1 expired, 1 revoked via `v2`, 1 unapproved draft). 50 held-out synthetic cases across 8 categories (zero held-out tuning). Saved artifact: [eval-abc-results.json](eval-abc-results.json).
 
-| Arm | Exact Outcome Match | Correct Assisted Resolutions | Unnecessary Holds | False Approvals | Total Manual Holds | Est. Reviewer Minutes |
+| Arm | Exact Outcome Match | Correct Assisted Resolutions | Unnecessary Holds | False Approvals *(curated negatives)* | Total Manual Holds | Est. Reviewer Minutes *(assumption: 3.5 min/hold)* |
 |---|---:|---:|---:|---:|---:|---:|
 | **A** (Normalized exact lookup, same approved facts) | `26/50` | `2/26` | `24/26` | `0/30` | `48/50` | `168.0` |
 | **B** (Current workflow, learned mappings disabled) | `24/50` | `0/26` | `26/26` | `0/30` | `50/50` | `175.0` |
-| **C** (Meko Collective Memory learning enabled) | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5` |
+| **C** (Full Meko workflow, governed learning enabled) | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5` |
+| **Offline check** (Approved mappings offered directly to the same deterministic guards, Meko retrieval gate bypassed) | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5` |
 
-Honest conservative miss in Arm C: `EVAL-020` (`"ValveCraft 8810 brass check valve surplus stock return"`) triggered the cross-supplier `"surplus"` entity guard and held for review instead of resolving to `STANDARD_POLICY_RETURN` (retained intentionally with zero held-out tuning).
+Honest framing:
+- Meko's contribution is **governed knowledge reuse across sessions** (durable shared memory, verified operator `memory_promote` gating, immutable SHA-256 artifacts, and cross-agent provenance)—not claiming Meko's retrieval gate outperformed the deterministic guards.
+- `0/30` false approvals is an observed result on the **30 curated synthetic negative cases**; `3.5 min/hold` is an explicit **synthetic assumption**.
+- Sole miss in both Arm C and the offline check: `EVAL-020` (`"ValveCraft 8810 brass check valve surplus stock return"`) triggered the cross-supplier `"surplus"` entity guard and held for review instead of resolving to `STANDARD_POLICY_RETURN` (retained intentionally with zero held-out tuning).
 
 ## 8. Real Headless Chrome Browser Verification (Reload + Learning + Reconciliation)
 
