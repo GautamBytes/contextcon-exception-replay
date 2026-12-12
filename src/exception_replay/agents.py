@@ -3308,7 +3308,7 @@ class AuditReplayAgent:
             lines.append(
                 f"| `{rev['exception_id']}` | v{rev['revision']} | {state_badge} | "
                 f"`{rev['supplier_id']}` | `{rev['sku']}` | `{', '.join(rev['lot_scope'])}` | "
-                f"{rev.get('approved_by') or '—'} | {'Yes' if rev.get('promoted') else 'No'} | "
+                f"{rev.get('approved_by') or 'No approver'} | {'Yes' if rev.get('promoted') else 'No'} | "
                 f"`{rev['artifact_sha256'][:16]}...` |"
             )
 
@@ -3329,7 +3329,7 @@ class AuditReplayAgent:
                 f"`{applied['exception_id']} v{applied['revision']}`" if applied else "None"
             )
             rep = latest_replays.get(d["decision_id"])
-            rep_out = rep["after"]["outcome"] if rep else "—"
+            rep_out = rep["after"]["outcome"] if rep else "Not replayed"
             rep_delta = rep["delta_status"] if rep else "NOT_REPLAYED"
             stale_str = "YES" if d.get("stale_evidence") else "No"
             lines.append(

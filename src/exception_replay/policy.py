@@ -834,6 +834,7 @@ _PROHIBITIVE_OR_UNCLEAR_RE = re.compile(
     r"cannot\s+(?:be\s+)?map(?:ped)?|can'?t\s+(?:be\s+)?map(?:ped)?|"
     r"must\s+not\s+(?:be\s+)?map(?:ped)?|never\s+map(?:ped)?|not\s+(?:be\s+)?mapped|"
     r"not\s+(?:valid|eligible|approved|confirmed|authorized|supported)|"
+    r"den(?:y|ies|ied|ying)|(?:not\s+true|false|untrue|incorrect)\s+that|"
     r"no\s+longer\s+maps?|invalid(?:ate[sd]?)?|revok(?:e[sd]?|ing)|rescind(?:s|ed|ing)?|"
     r"supersed(?:e[sd]?|ing)|suspend(?:s|ed|ing)?|reject(?:s|ed|ing)?|"
     r"unclear|ambiguous|unconfirmed|cannot\s+confirm|can'?t\s+confirm|"
@@ -848,17 +849,21 @@ _TARGET_EXCLUDED_RE = re.compile(r"\b(exclud(?:e[sd]?|ing)|not\s+covered|not\s+i
 _AFFIRMATIVE_MAPPING_RE = re.compile(
     r"\b("
     r"maps?\s+(?:strictly\s+|directly\s+|exclusively\s+|specifically\s+)?to|"
-    r"mapped\s+(?:strictly\s+|directly\s+|exclusively\s+)?to|"
+    r"(?:is\s+)?mapped\s+(?:strictly\s+|directly\s+|exclusively\s+)?to|"
     r"corresponds?\s+(?:strictly\s+|directly\s+)?to|"
     r"cross[\s-]?references?\s+(?:strictly\s+|directly\s+)?to|"
     r"refers?\s+(?:strictly\s+|directly\s+)?to|"
     r"identifies?\s+(?:as|strictly\s+as)|"
     r"designates?\s+(?:as|strictly\s+as)|"
-    r"alias\s+for|shorthand\s+for|equivalent\s+to|equals|"
-    r"canonical\s+sku\s+[A-Z0-9-]+"
+    r"(?:is\s+)?(?:(?:an?|the)\s+)?(?:alias|shorthand)\s+for|"
+    r"(?:is\s+)?equivalent\s+to|equals"
     r")\b",
     re.I,
 )
+_QUOTED_MAPPING_SOURCE_RE = re.compile(r"""(?:"([^"]+)"|“([^”]+)”|'([^']+)'|‘([^’]+)’)\s*$""")
+_UNQUOTED_MAPPING_SOURCE_LABEL_RE = re.compile(r"\b(?:warehouse\s+shorthand|confirms?(?:\s+that)?)\s+", re.I)
+_MAPPING_DESTINATION_LABEL_RE = re.compile(r"""^\s*(?:(?:the\s+)?(?:canonical\s+)?sku\s*[:#]?\s*)?["'“‘]?\s*""", re.I)
+_CONDITIONAL_MAPPING_RE = re.compile(r"\b(?:if|unless|provided\s+that|subject\s+to|only\s+when)\b", re.I)
 
 
 def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tuple[bool, str | None, str]:
@@ -871,6 +876,8 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
     clause_tokens = set(norm_clause.split())
     canon_sup_id = mapping.canonical_supplier_id.strip().upper()
     canon_sku = mapping.canonical_sku.strip().upper()
+    source_phrase = normalize_phrase(mapping.source_phrase)
+    destination_re = re.compile(rf"{re.escape(canon_sku)}(?![A-Z0-9_-])", re.I)
 
     # 1. Clause must reference the canonical supplier (by ID, name, or declared alias)
     allowed_sup_cues = {
@@ -953,7 +960,7 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
         sent_for_target = sent
         for osku in other_skus:
             sent_for_target = re.sub(
-                rf"\b(?:excluding|except|not)\s+(?:[A-Za-z0-9-]+\s+){{0,3}}{re.escape(osku)}\b",
+                rf"\b(?:and\s+)?(?:excluding|excludes?|except|not)\s+(?:[A-Za-z0-9-]+\s+){{0,3}}{re.escape(osku)}\b",
                 "",
                 sent_for_target,
                 flags=re.I,
@@ -976,8 +983,32 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
                     f"Bulletin wording excludes '{canon_sku}' rather than confirming the mapping: \"{sent[:140]}\"",
                 )
 
-        if targets_canon and _AFFIRMATIVE_MAPPING_RE.search(sent_for_target):
-            has_affirmative_support = True
+        for relation in _AFFIRMATIVE_MAPPING_RE.finditer(sent_for_target):
+            source = sent_for_target[: relation.start()].rstrip()
+            quoted_source = _QUOTED_MAPPING_SOURCE_RE.search(source)
+            if quoted_source:
+                source = next(part for part in quoted_source.groups() if part is not None)
+            else:
+                source = _UNQUOTED_MAPPING_SOURCE_LABEL_RE.split(source)[-1]
+            if not source_phrase or normalize_phrase(source) != source_phrase:
+                continue
+
+            destination = _MAPPING_DESTINATION_LABEL_RE.sub("", sent_for_target[relation.end() :], count=1)
+            target = destination_re.match(destination) if canon_sku else None
+            other_target = _EXPLICIT_SKU_RE.match(destination.upper())
+            tail = destination[target.end() :].lstrip("\"'”’, \t") if target else ""
+            if (
+                (other_target and not target)
+                or re.match(r"(?:and|or)\b|/", tail, re.I)
+                or _CONDITIONAL_MAPPING_RE.search(sent_for_target)
+            ):
+                return (
+                    False,
+                    "prohibited_or_unclear_bulletin_clause",
+                    f"Bulletin wording does not give an unconditional mapping from '{mapping.source_phrase}' to '{canon_sku}': \"{sent[:140]}\"",
+                )
+            if target:
+                has_affirmative_support = True
 
     if not has_target_mention:
         return (
@@ -989,7 +1020,7 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
         return (
             False,
             "prohibited_or_unclear_bulletin_clause",
-            f"Bulletin clause mentions '{canon_sku}' but does not affirmatively confirm mapping the warehouse wording to '{canon_sku}'.",
+            f"Bulletin clause does not directly map '{mapping.source_phrase}' to '{canon_sku}'.",
         )
 
     return True, None, f"Verified bulletin clause affirmatively supports {canon_sup_id} / {canon_sku}."
