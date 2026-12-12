@@ -1,9 +1,10 @@
-"""Modern dark-graphite Operator Console UI template for Exception Replay (zero build step).
+"""Editorial deep ink-blue & warm ivory Operator Console UI template for Exception Replay.
 
+Zero build step, zero external font/CDN requests, pure local assets.
 Security invariants preserved:
 - Zero inline JS event handlers (`onclick=`, etc.); all interaction uses `data-*` attributes
-  with delegated event listeners.
-- Every rendered string is HTML-escaped via `esc()`.
+  with delegated DOM listeners.
+- Every rendered dynamic string passes through `esc()`.
 - Browser writes use same-origin JSON (`Content-Type: application/json`) against existing APIs.
 """
 
@@ -18,44 +19,59 @@ UI_HTML = r"""<!doctype html>
 <style>
   :root {
     color-scheme: dark;
-    --bg: #0b0c10;
-    --surface: #12141a;
-    --surface-2: #171a22;
-    --surface-3: #1d212b;
-    --border: rgba(255, 255, 255, 0.08);
-    --border-strong: rgba(255, 255, 255, 0.15);
-    --text: #f3f4f6;
-    --text-2: #c2c8d4;
-    --muted: #8b93a4;
 
-    /* Single soft violet accent for primary actions & selected states */
-    --accent: #a799ff;
-    --accent-solid: #6952e8;
-    --accent-hover: #5b44db;
-    --accent-soft: rgba(167, 153, 255, 0.12);
-    --accent-border: rgba(167, 153, 255, 0.36);
+    /* Deep ink-blue palette */
+    --bg: #080d18;
+    --surface: #0d1526;
+    --surface-soft: #121c31;
+    --surface-hover: #16223a;
+    --rule: rgba(214, 226, 255, 0.09);
+    --rule-strong: rgba(214, 226, 255, 0.16);
 
-    /* Reserved semantic status palette */
-    --green: #4ade80;
-    --green-bg: rgba(74, 222, 128, 0.10);
-    --green-border: rgba(74, 222, 128, 0.28);
+    /* Ink typography */
+    --ink: #f0f4fc;
+    --ink-2: #b9c5dc;
+    --ink-muted: #8b9bb6;
 
-    --amber: #fbbf24;
-    --amber-bg: rgba(251, 191, 36, 0.10);
-    --amber-border: rgba(251, 191, 36, 0.30);
+    /* Desaturated periwinkle for actions & active focus */
+    --action: #5369a8;
+    --action-hover: #465b98;
+    --action-text: #9db0e5;
+    --action-wash: rgba(157, 176, 229, 0.12);
+    --action-rule: rgba(157, 176, 229, 0.34);
 
-    --coral: #fb7185;
-    --coral-bg: rgba(251, 113, 133, 0.11);
-    --coral-border: rgba(251, 113, 133, 0.32);
+    /* Muted amber for changed decisions */
+    --amber: #e2a94f;
+    --amber-wash: rgba(226, 169, 79, 0.11);
+    --amber-rule: rgba(226, 169, 79, 0.34);
 
-    --neutral-text: #cdd3df;
-    --neutral-bg: rgba(255, 255, 255, 0.05);
-    --neutral-border: rgba(255, 255, 255, 0.12);
+    /* Restrained semantic states on dark ink */
+    --sage: #6cc99b;
+    --sage-wash: rgba(108, 201, 155, 0.10);
+    --rust: #df7b7b;
+    --rust-wash: rgba(223, 123, 123, 0.11);
 
-    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --radius: 10px;
-    --radius-sm: 7px;
+    /* Warm ivory paper surface for supplier evidence */
+    --ivory: #f6f1e6;
+    --ivory-superseded: #efe8da;
+    --ivory-unavail: #ebe8e1;
+    --ivory-rule: #ded3bd;
+    --ivory-ink: #1a2130;
+    --ivory-ink-2: #3b4456;
+    --ivory-muted: #555f73;
+    --ivory-hl: #f5df9d;
+    --ivory-verified: #1d5e3f;
+    --ivory-verified-bg: #dfefe6;
+    --ivory-sup: #8b4513;
+    --ivory-sup-bg: #f3e0cf;
+    --ivory-unavail-ink: #6a3636;
+    --ivory-unavail-bg: #eddada;
+
+    /* Typography */
+    --sans: "Instrument Sans", "Avenir Next", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --mono: "SF Mono", ui-monospace, "JetBrains Mono", "IBM Plex Mono", Menlo, Monaco, Consolas, monospace;
+    --radius: 8px;
+    --radius-sm: 6px;
   }
 
   *, *::before, *::after { box-sizing: border-box; }
@@ -64,83 +80,81 @@ UI_HTML = r"""<!doctype html>
     margin: 0;
     padding: 0;
     background: var(--bg);
-    color: var(--text);
+    color: var(--ink);
     font-family: var(--sans);
-    font-size: 14px;
-    line-height: 1.5;
+    font-size: 14.5px;
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     overflow-x: hidden;
-    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+    scrollbar-color: rgba(157, 176, 229, 0.22) transparent;
     scrollbar-width: thin;
   }
 
   ::-webkit-scrollbar { width: 7px; height: 7px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(157, 176, 229, 0.18);
     border-radius: 999px;
   }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(157, 176, 229, 0.30); }
 
-  /* Accessible focus ring everywhere */
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--action-text);
     outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
   }
 
   .skip-link {
     position: absolute;
     left: -9999px;
-    top: 8px;
-    background: var(--accent-solid);
+    top: 10px;
+    background: var(--action);
     color: #fff;
     padding: 8px 14px;
     border-radius: var(--radius-sm);
     font-weight: 600;
-    z-index: 100;
     text-decoration: none;
+    z-index: 100;
   }
   .skip-link:focus { left: 16px; }
 
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0,0,0,0);
-    white-space: nowrap;
-  }
-
   .mono { font-family: var(--mono); font-size: 12.5px; }
-  .muted { color: var(--muted); }
-  .text-2 { color: var(--text-2); }
+  .muted { color: var(--ink-muted); }
+  .ink-2 { color: var(--ink-2); }
   .hidden { display: none !important; }
   .wrap-any { overflow-wrap: anywhere; word-break: break-word; }
 
-  /* Top Application Header */
+  /* Topbar — clean editorial header */
   .topbar {
     position: sticky;
     top: 0;
     z-index: 30;
-    background: rgba(18, 20, 26, 0.94);
+    background: rgba(8, 13, 24, 0.94);
     backdrop-filter: blur(10px);
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--rule);
   }
   .topbar-inner {
     max-width: 1440px;
     margin: 0 auto;
-    padding: 0 24px;
-    min-height: 58px;
+    padding: 0 28px;
+    min-height: 56px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 20px;
     flex-wrap: wrap;
   }
   .brand-nav {
     display: flex;
     align-items: center;
-    gap: 24px;
+    gap: 28px;
     min-width: 0;
     flex-wrap: wrap;
   }
@@ -150,33 +164,25 @@ UI_HTML = r"""<!doctype html>
     gap: 10px;
     white-space: nowrap;
   }
-  .brand-mark {
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-border);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--accent);
-    font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 700;
-    flex-shrink: 0;
+  .brand-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--action-text);
+    display: inline-block;
   }
   .brand h1 {
     margin: 0;
     font-size: 15px;
     font-weight: 600;
     letter-spacing: -0.015em;
-    color: var(--text);
+    color: var(--ink);
   }
 
   .nav-tabs {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     overflow-x: auto;
     max-width: 100%;
     scrollbar-width: none;
@@ -185,25 +191,22 @@ UI_HTML = r"""<!doctype html>
   .tab {
     appearance: none;
     background: transparent;
-    border: 1px solid transparent;
-    color: var(--muted);
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    color: var(--ink-muted);
     font-family: var(--sans);
     font-size: 13.5px;
     font-weight: 500;
-    padding: 7px 12px;
-    border-radius: var(--radius-sm);
+    padding: 17px 12px 15px;
     cursor: pointer;
     white-space: nowrap;
-    transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    transition: color 0.14s ease, border-color 0.14s ease;
   }
-  .tab:hover {
-    color: var(--text);
-    background: rgba(255, 255, 255, 0.04);
-  }
+  .tab:hover { color: var(--ink); }
   .tab.active {
-    color: var(--text);
-    background: var(--accent-soft);
-    border-color: var(--accent-border);
+    color: var(--ink);
+    border-bottom-color: var(--action-text);
     font-weight: 600;
   }
 
@@ -214,7 +217,7 @@ UI_HTML = r"""<!doctype html>
     flex-shrink: 0;
   }
 
-  /* Buttons */
+  /* Buttons — desaturated periwinkle primary, quiet hairline secondary */
   button {
     font-family: var(--sans);
     font-size: 13px;
@@ -223,9 +226,9 @@ UI_HTML = r"""<!doctype html>
     cursor: pointer;
     padding: 8px 14px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--surface-2);
-    color: var(--text);
+    border: 1px solid var(--rule-strong);
+    background: var(--surface);
+    color: var(--ink);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -233,285 +236,191 @@ UI_HTML = r"""<!doctype html>
     transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
   }
   button:hover:not(:disabled) {
-    background: var(--surface-3);
-    border-color: rgba(255, 255, 255, 0.24);
+    background: var(--surface-hover);
+    border-color: rgba(214, 226, 255, 0.26);
   }
   button.primary {
-    background: var(--accent-solid);
+    background: var(--action);
     border-color: transparent;
     color: #ffffff;
     font-weight: 600;
   }
   button.primary:hover:not(:disabled) {
-    background: var(--accent-hover);
-    border-color: transparent;
+    background: var(--action-hover);
   }
   button.ghost {
     background: transparent;
-    border-color: var(--border);
-    color: var(--text-2);
+    border-color: transparent;
+    color: var(--ink-2);
   }
   button.ghost:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--text);
+    background: var(--surface-soft);
+    color: var(--ink);
   }
-  button.sm {
-    padding: 5px 10px;
-    font-size: 12px;
+  button.link-btn {
+    background: transparent;
+    border: none;
+    padding: 4px 2px;
+    color: var(--action-text);
+    font-weight: 500;
+    border-radius: 4px;
   }
-  button:disabled {
-    opacity: 0.55;
-    cursor: wait;
+  button.link-btn:hover:not(:disabled) {
+    background: transparent;
+    color: var(--ink);
+    text-decoration: underline;
   }
+  button.sm { padding: 6px 11px; font-size: 12.5px; }
+  button:disabled { opacity: 0.55; cursor: wait; }
 
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 999px;
-    background: var(--muted);
+    background: var(--ink-muted);
     display: inline-block;
     flex-shrink: 0;
   }
-  .dot.live { background: var(--green); }
-  .dot.err { background: var(--coral); }
-  .dot.warn { background: var(--amber); }
+  .dot.live { background: var(--sage); }
+  .dot.err { background: var(--rust); }
 
-  /* Collapsible Runtime Drawer (out of primary reading path) */
+  /* Collapsible Runtime Drawer */
   .runtime-drawer {
     background: var(--surface);
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--rule);
   }
   .runtime-drawer-inner {
     max-width: 1440px;
     margin: 0 auto;
-    padding: 12px 24px;
+    padding: 10px 28px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
+    font-size: 12.5px;
+    color: var(--ink-2);
   }
-  .runtime-pills {
+  .runtime-items {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 18px;
     flex-wrap: wrap;
   }
-  .pill {
+  .runtime-item {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 500;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    color: var(--text-2);
-    max-width: 100%;
-    overflow-wrap: anywhere;
   }
-  .pill.live {
-    color: var(--green);
-    border-color: var(--green-border);
-    background: var(--green-bg);
-  }
-  .pill.warn {
-    color: var(--amber);
-    border-color: var(--amber-border);
-    background: var(--amber-bg);
-  }
-  .pill.err {
-    color: var(--coral);
-    border-color: var(--coral-border);
-    background: var(--coral-bg);
-  }
+  .runtime-item.live { color: var(--sage); }
+  .runtime-item.err { color: var(--rust); }
 
-  /* Main Container */
+  /* Main Stage */
   main {
     max-width: 1440px;
     margin: 0 auto;
-    padding: 20px 24px 56px;
+    padding: 0 28px 56px;
   }
 
-  /* Badges */
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 6px;
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1.3;
-    white-space: nowrap;
-    border: 1px solid transparent;
+  /* =====================================================
+     RETURNS SCREEN — OPEN EDITORIAL SPLIT WORKSPACE
+     ===================================================== */
+  .returns-shell {
+    display: grid;
+    grid-template-columns: 332px minmax(0, 1fr);
+    min-height: calc(100vh - 57px);
+    align-items: start;
   }
-  .b-green {
-    color: var(--green);
-    background: var(--green-bg);
-    border-color: var(--green-border);
-  }
-  .b-amber {
-    color: var(--amber);
-    background: var(--amber-bg);
-    border-color: var(--amber-border);
-  }
-  .b-coral {
-    color: var(--coral);
-    background: var(--coral-bg);
-    border-color: var(--coral-border);
-  }
-  .b-neutral {
-    color: var(--neutral-text);
-    background: var(--neutral-bg);
-    border-color: var(--neutral-border);
-  }
-  .b-accent {
-    color: var(--accent);
-    background: var(--accent-soft);
-    border-color: var(--accent-border);
+  @media (max-width: 1024px) {
+    .returns-shell { grid-template-columns: 1fr; }
   }
 
-  /* Dashboard Toolbar (Compact Metrics + Filters) */
-  .dash-toolbar {
+  /* Left Case Rail (compact, border-light) */
+  .case-rail {
+    border-right: 1px solid var(--rule);
+    padding: 20px 18px 24px 0;
+    position: sticky;
+    top: 57px;
+    max-height: calc(100vh - 57px);
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    gap: 14px;
+  }
+  @media (max-width: 1024px) {
+    .case-rail {
+      position: static;
+      max-height: none;
+      border-right: none;
+      border-bottom: 1px solid var(--rule);
+      padding: 18px 0 16px;
+    }
+  }
+  .rail-head {
+    display: flex;
+    align-items: baseline;
     justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-bottom: 16px;
+    gap: 8px;
   }
-  .filters {
+  .rail-title {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-muted);
+  }
+  .rail-filters {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-wrap: wrap;
   }
   .chip {
-    padding: 5px 11px;
-    font-size: 12.5px;
+    appearance: none;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--ink-muted);
+    padding: 4px 8px;
+    font-size: 12px;
     font-weight: 500;
-    border-radius: 999px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    color: var(--text-2);
+    border-radius: 5px;
+    cursor: pointer;
   }
   .chip:hover:not(:disabled) {
-    background: var(--surface-2);
-    color: var(--text);
-    border-color: var(--border-strong);
+    background: var(--surface-soft);
+    border-color: transparent;
+    color: var(--ink);
   }
   .chip.active {
-    background: var(--accent-soft);
-    border-color: var(--accent-border);
-    color: var(--text);
+    background: var(--action-wash);
+    border-color: var(--action-rule);
+    color: var(--ink);
     font-weight: 600;
   }
   .chip .cnt {
     font-family: var(--mono);
-    font-size: 11.5px;
-    color: var(--muted);
-    margin-left: 2px;
+    font-size: 11px;
+    color: var(--ink-muted);
+    margin-left: 3px;
   }
-  .chip.active .cnt { color: var(--accent); }
+  .chip.active .cnt { color: var(--action-text); }
 
-  .summary-inline {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
-    font-size: 12.5px;
-    color: var(--muted);
-  }
-  .summary-stat {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .summary-stat strong {
-    font-family: var(--mono);
-    color: var(--text);
-    font-weight: 600;
-  }
-  .summary-stat.coral strong { color: var(--coral); }
-  .summary-stat.amber strong { color: var(--amber); }
-  .summary-stat.green strong { color: var(--green); }
-
-  /* Split Dashboard Layout */
-  .split {
-    display: grid;
-    grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
-    gap: 20px;
-    align-items: start;
-  }
-  @media (max-width: 1080px) {
-    .split { grid-template-columns: 1fr; }
-  }
-
-  /* Cards */
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    overflow: hidden;
-  }
-  .card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--border);
-    flex-wrap: wrap;
-  }
-  .card-head h2 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    color: var(--text);
-  }
-  .card-body { padding: 18px; }
-
-  /* Left Returns List */
-  .list-scroll {
-    max-height: calc(100vh - 200px);
+  .rail-list-wrap {
     overflow-y: auto;
+    margin-right: -6px;
+    padding-right: 6px;
   }
-  @media (max-width: 1080px) {
-    .list-scroll { max-height: 420px; }
+  @media (max-width: 1024px) {
+    .rail-list-wrap { max-height: 280px; }
   }
-  table {
+
+  .returns-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
   }
-  .data-table th, .data-table td {
-    padding: 10px 12px;
-    text-align: left;
-    border-bottom: 1px solid var(--border);
-    vertical-align: top;
-  }
-  .data-table th {
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
-    background: rgba(255, 255, 255, 0.015);
-    white-space: nowrap;
-  }
-  .data-table tr:last-child td { border-bottom: none; }
-  .table-wrap {
-    width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-
   .returns-table td {
     padding: 0;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--rule);
   }
   .returns-table tr:last-child td { border-bottom: none; }
   .return-row {
@@ -519,514 +428,736 @@ UI_HTML = r"""<!doctype html>
     transition: background 0.12s ease;
   }
   .return-row:hover { background: rgba(255, 255, 255, 0.025); }
-  .return-row.selected { background: var(--accent-soft); }
+  .return-row.selected { background: var(--surface-soft); }
   .return-row-inner {
-    padding: 13px 16px;
-    border-left: 3px solid transparent;
+    padding: 11px 10px 11px 12px;
+    border-left: 2px solid transparent;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 3px;
   }
   .return-row.selected .return-row-inner {
-    border-left-color: var(--accent);
+    border-left-color: var(--action-text);
   }
   .row-top {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
     gap: 8px;
-    flex-wrap: wrap;
   }
   .row-id {
     font-family: var(--mono);
     font-size: 12.5px;
     font-weight: 600;
-    color: var(--text);
+    color: var(--ink);
   }
-  .row-badges {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .fee-chip {
+  .row-outcome {
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 5px;
-    border: 1px solid transparent;
     white-space: nowrap;
   }
-  .fee-chip.changed {
-    color: var(--coral);
-    background: var(--coral-bg);
-    border-color: var(--coral-border);
-  }
-  .fee-chip.waived {
-    color: var(--green);
-    background: var(--green-bg);
-    border-color: var(--green-border);
-  }
-  .fee-chip.hold {
-    color: var(--amber);
-    background: var(--amber-bg);
-    border-color: var(--amber-border);
-  }
-  .fee-chip.standard {
-    color: var(--neutral-text);
-    background: var(--neutral-bg);
-    border-color: var(--neutral-border);
-  }
-  .row-sub {
+  .row-outcome.changed { color: var(--amber); }
+  .row-outcome.waived { color: var(--sage); }
+  .row-outcome.hold { color: var(--rust); }
+  .row-outcome.awaiting { color: var(--action-text); }
+  .row-outcome.standard { color: var(--ink-muted); }
+
+  .row-meta {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
-    flex-wrap: wrap;
     font-size: 12.5px;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
-  .row-meta {
+  .row-meta > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .row-sku {
     font-family: var(--mono);
     font-size: 11.5px;
-    color: var(--muted);
+    color: var(--ink-muted);
     overflow-wrap: anywhere;
   }
-  .row-flags {
+  .row-note {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .row-note.amber { color: var(--amber); }
+  .row-note.sage { color: var(--sage); }
+
+  /* Right Decision Stage — spacious editorial reading layout */
+  .decision-stage {
+    padding: 28px 0 32px 44px;
+    min-width: 0;
+  }
+  @media (max-width: 1024px) {
+    .decision-stage { padding: 24px 0 24px; }
+  }
+
+  .fade-in {
+    animation: gentleFade 0.16s ease-out;
+  }
+  @keyframes gentleFade {
+    from { opacity: 0.45; transform: translateY(2px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Eyebrow metadata above headline */
+  .case-eyebrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+  .case-eyebrow-left {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    font-size: 11.5px;
-    color: var(--muted);
   }
-  .flag-text { display: inline-flex; align-items: center; gap: 4px; }
-  .flag-text.coral { color: var(--coral); }
-  .flag-text.amber { color: var(--amber); }
-  .flag-text.green { color: var(--green); }
-
-  /* Decision Inspector */
-  .inspector-head-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    width: 100%;
-  }
-  .inspector-id-group {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .inspector-hero {
-    padding-bottom: 18px;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 18px;
-  }
-  .outcome-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-bottom: 8px;
-  }
-  .outcome-headline {
-    margin: 0;
-    font-size: 20px;
-    font-weight: 650;
-    letter-spacing: -0.02em;
-    color: var(--text);
-  }
-  .one-line-reason {
-    margin: 0 0 12px;
-    font-size: 14px;
-    color: var(--text-2);
-    line-height: 1.5;
-  }
-  .context-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px 14px;
-    flex-wrap: wrap;
-    font-size: 12.5px;
-    color: var(--muted);
-  }
-  .context-bar strong { color: var(--text); font-weight: 500; }
-  .raw-quote {
-    margin-top: 10px;
-    padding: 9px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    font-size: 12.5px;
-    color: var(--text-2);
-  }
-
-  /* Comparison Grid: Original vs Current Policy */
-  .section-label {
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--muted);
-    margin: 0 0 10px;
-  }
-  .compare-wrap {
-    margin-bottom: 18px;
-  }
-  .fee-delta-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding: 10px 14px;
-    border-radius: var(--radius-sm);
-    margin-bottom: 10px;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-  }
-  .fee-delta-banner.coral {
-    background: var(--coral-bg);
-    border-color: var(--coral-border);
-  }
-  .fee-delta-banner.green {
-    background: var(--green-bg);
-    border-color: var(--green-border);
-  }
-  .fee-delta-banner.amber {
-    background: var(--amber-bg);
-    border-color: var(--amber-border);
-  }
-  .fee-delta-metric {
+  .case-eyebrow-left .id-strong {
     font-family: var(--mono);
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--text);
+    font-weight: 600;
+    color: var(--ink);
   }
-  .fee-delta-banner.coral .fee-delta-metric { color: var(--coral); }
-  .fee-delta-banner.green .fee-delta-metric { color: var(--green); }
-  .fee-delta-banner.amber .fee-delta-metric { color: var(--amber); }
+  .sep { color: rgba(214, 226, 255, 0.25); }
+  .verify-indicator {
+    font-family: var(--mono);
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-muted);
+  }
+  .verify-indicator.ok { color: var(--sage); }
+  .verify-indicator.err { color: var(--rust); }
 
-  .compare-grid {
+  /* Lead Outcome Headline */
+  .lead-headline {
+    margin: 0 0 22px;
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+  }
+  .lead-headline .em-amber { color: var(--amber); }
+  .lead-headline .em-sage { color: var(--sage); }
+  .lead-headline .em-rust { color: var(--rust); }
+
+  /* Single Large Before-and-After Comparison Band */
+  .comparison-band {
+    padding: 22px 0 22px;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 26px;
+  }
+  .comparison-band.is-changed {
+    border-top-color: var(--amber-rule);
+  }
+  .comparison-row {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr) minmax(130px, 190px) minmax(0, 1fr);
+    gap: 20px;
+    align-items: center;
   }
   @media (max-width: 720px) {
-    .compare-grid { grid-template-columns: 1fr; }
+    .comparison-row {
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
   }
-  .compare-card {
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 15px 16px;
+  .comp-col {
     display: flex;
     flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .comp-kicker {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-muted);
+  }
+  .comp-figure {
+    font-size: 42px;
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    margin: 4px 0 2px;
+  }
+  .comp-figure.amber { color: var(--amber); }
+  .comp-figure.sage { color: var(--sage); }
+  .comp-figure.rust { color: var(--rust); }
+  .comp-figure.muted { color: var(--ink-muted); font-size: 28px; padding: 6px 0; }
+  .comp-outcome-sub {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .comp-prov {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+
+  /* Center Direction Indicator */
+  .comp-direction {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    text-align: center;
+  }
+  @media (max-width: 720px) {
+    .comp-direction {
+      flex-direction: row;
+      justify-content: flex-start;
+      padding: 6px 0;
+      border-top: 1px dashed var(--rule);
+      border-bottom: 1px dashed var(--rule);
+    }
+  }
+  .dir-track {
+    display: flex;
+    align-items: center;
+    width: 100%;
     gap: 8px;
   }
-  .compare-card.changed { border-color: var(--coral-border); }
-  .compare-card.awaiting { border-color: var(--amber-border); border-style: dashed; }
-  .compare-card-head {
+  @media (max-width: 720px) {
+    .dir-track { width: auto; }
+  }
+  .dir-line {
+    flex: 1;
+    height: 1px;
+    background: var(--rule-strong);
+  }
+  .dir-track.amber .dir-line { background: var(--amber-rule); }
+  .dir-track.sage .dir-line { background: rgba(108, 201, 155, 0.4); }
+  .dir-arrow {
+    font-family: var(--mono);
+    font-size: 18px;
+    line-height: 1;
+    color: var(--ink-muted);
+  }
+  .dir-track.amber .dir-arrow { color: var(--amber); }
+  .dir-track.sage .dir-arrow { color: var(--sage); }
+  .dir-label {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .dir-label.amber { color: var(--amber); }
+  .dir-label.sage { color: var(--sage); }
+  .dir-label.action { color: var(--action-text); }
+
+  /* Reason Directly Underneath Comparison */
+  .comparison-reason {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--rule);
+  }
+  .reason-text {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.55;
+    color: var(--ink);
+    max-width: 74ch;
+  }
+  .reason-subline {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+  .reason-subline .amber-note { color: var(--amber); }
+  .raw-slip {
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .raw-slip span { color: var(--ink-muted); }
+
+  /* =====================================================
+     WARM IVORY SUPPLIER DOCUMENT SURFACE
+     ===================================================== */
+  .evidence-doc {
+    background: var(--ivory);
+    color: var(--ivory-ink);
+    border-radius: var(--radius);
+    border: 1px solid var(--ivory-rule);
+    border-left: 4px solid var(--ivory-verified);
+    padding: 22px 26px 18px;
+    margin-bottom: 20px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  }
+  .evidence-doc.superseded {
+    background: var(--ivory-superseded);
+    border-left-color: var(--ivory-sup);
+  }
+  .evidence-doc.unavailable {
+    background: var(--ivory-unavail);
+    border-style: solid;
+    border-left: 4px solid var(--ivory-unavail-ink);
+  }
+  .doc-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--ivory-rule);
+    margin-bottom: 16px;
+  }
+  .doc-source-group {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .doc-kind {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: var(--ivory-muted);
+  }
+  .doc-ref {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ivory-ink);
+  }
+  .doc-stamp {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 3px 9px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .doc-stamp.verified {
+    color: var(--ivory-verified);
+    background: var(--ivory-verified-bg);
+  }
+  .doc-stamp.superseded {
+    color: var(--ivory-sup);
+    background: var(--ivory-sup-bg);
+  }
+  .doc-stamp.unavailable {
+    color: var(--ivory-unavail-ink);
+    background: var(--ivory-unavail-bg);
+  }
+
+  .doc-passage {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.65;
+    color: var(--ivory-ink);
+    max-width: 82ch;
+  }
+  .doc-hl {
+    background: var(--ivory-hl);
+    color: #131926;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-weight: 500;
+  }
+  .doc-validation-note {
+    margin-top: 14px;
+    padding-top: 11px;
+    border-top: 1px dashed var(--ivory-rule);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ivory-sup);
+    font-weight: 500;
+  }
+  .evidence-doc.unavailable .doc-validation-note {
+    color: var(--ivory-unavail-ink);
+  }
+
+  .doc-footer {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--ivory-rule);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 12px;
     flex-wrap: wrap;
-  }
-  .compare-card-title {
-    font-size: 11.5px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
-  }
-  .fee-big {
-    font-family: var(--mono);
-    font-size: 24px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.15;
-    color: var(--text);
-  }
-  .fee-big.green { color: var(--green); }
-  .fee-big.coral { color: var(--coral); }
-  .fee-big.amber { color: var(--amber); }
-  .compare-rule {
     font-size: 12.5px;
-    color: var(--text-2);
+    color: var(--ivory-muted);
   }
-  .compare-summary {
-    font-size: 12.5px;
-    color: var(--muted);
-    line-height: 1.45;
-  }
-  .lot-diff-note {
-    font-family: var(--mono);
-    font-size: 11.5px;
-    color: var(--coral);
-    background: var(--coral-bg);
-    border: 1px solid var(--coral-border);
-    border-radius: 6px;
-    padding: 6px 9px;
-    overflow-wrap: anywhere;
-  }
-
-  /* Source Bulletin / Evidence Block */
-  .evidence-card {
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 16px;
-    margin-bottom: 18px;
-  }
-  .evidence-card.verified { border-color: var(--green-border); }
-  .evidence-card.superseded { border-color: var(--coral-border); }
-  .evidence-card.review { border-color: var(--amber-border); }
-  .evidence-head {
+  .doc-footer-meta {
     display: flex;
     align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .doc-footer-meta strong {
+    color: var(--ivory-ink);
+    font-weight: 600;
+  }
+  .doc-tech-btn {
+    background: transparent;
+    border: 1px solid var(--ivory-rule);
+    color: var(--ivory-ink);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 5px;
+  }
+  .doc-tech-btn:hover:not(:disabled) {
+    background: rgba(26, 33, 48, 0.06);
+    border-color: rgba(26, 33, 48, 0.28);
+    color: var(--ivory-ink);
+  }
+
+  /* Operator Reconciliation Strip (clean, non-boxy) */
+  .reconcile-strip {
+    padding: 16px 0;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 18px;
+  }
+  .reconcile-head {
+    display: flex;
+    align-items: baseline;
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
     margin-bottom: 10px;
   }
-  .evidence-clause {
-    margin: 0 0 12px;
-    padding: 10px 14px;
-    border-left: 3px solid var(--accent);
-    background: var(--surface);
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-    color: var(--text);
-    font-size: 13.5px;
-    line-height: 1.55;
-  }
-  .evidence-card.verified .evidence-clause { border-left-color: var(--green); }
-  .evidence-card.superseded .evidence-clause { border-left-color: var(--coral); }
-  .evidence-card.review .evidence-clause { border-left-color: var(--amber); }
-
-  .meta-kv {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px 16px;
-  }
-  .kv-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .kv-k {
-    font-size: 11px;
+  .reconcile-title {
+    font-size: 12px;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
+    letter-spacing: 0.07em;
+    color: var(--ink-muted);
   }
-  .kv-v {
-    font-size: 13px;
-    color: var(--text);
-    font-weight: 500;
-    overflow-wrap: anywhere;
-  }
+  .reconcile-status-ok { color: var(--sage); font-weight: 600; font-size: 12.5px; }
+  .reconcile-status-open { color: var(--amber); font-weight: 600; font-size: 12.5px; }
 
-  /* Reconciliation Card */
-  .reconcile-card {
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 15px 16px;
-    margin-bottom: 18px;
-  }
-  .reconcile-card.open { border-color: var(--amber-border); }
-  .reconcile-card.done { border-color: var(--green-border); }
-
-  /* Expandable Technical Details */
-  .tech-section {
-    border-top: 1px solid var(--border);
-    padding-top: 16px;
+  /* Technical Details Drawer (One Action Away) */
+  .tech-drawer {
+    margin-top: 8px;
+    padding-top: 14px;
+    border-top: 1px solid var(--rule);
   }
   details.tech-details {
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    margin-bottom: 8px;
-    overflow: hidden;
-  }
-  details.tech-details[open] {
-    border-color: var(--border-strong);
+    border-bottom: 1px solid var(--rule);
   }
   details.tech-details > summary {
     list-style: none;
     cursor: pointer;
-    padding: 11px 14px;
+    padding: 12px 2px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    font-size: 13px;
+    font-size: 13.5px;
     font-weight: 500;
-    color: var(--text-2);
+    color: var(--ink-2);
     user-select: none;
   }
   details.tech-details > summary::-webkit-details-marker { display: none; }
-  details.tech-details > summary:hover { color: var(--text); background: rgba(255, 255, 255, 0.02); }
+  details.tech-details > summary:hover { color: var(--ink); }
   details.tech-details > summary::after {
     content: "+";
     font-family: var(--mono);
-    font-size: 14px;
-    color: var(--muted);
-    flex-shrink: 0;
+    font-size: 15px;
+    color: var(--ink-muted);
   }
-  details.tech-details[open] > summary::after { content: "−"; color: var(--accent); }
-  .tech-body {
-    padding: 0 14px 14px;
-    border-top: 1px solid var(--border);
-    padding-top: 12px;
-  }
+  details.tech-details[open] > summary::after { content: "−"; color: var(--action-text); }
+  .tech-body { padding: 4px 0 16px; }
 
   .trace-item {
-    border-left: 2px solid var(--accent-border);
-    background: var(--surface);
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-    padding: 10px 12px;
-    margin-bottom: 8px;
+    border-left: 2px solid var(--action-rule);
+    padding: 6px 0 6px 14px;
+    margin-bottom: 12px;
   }
   .trace-item:last-child { margin-bottom: 0; }
   .trace-meta {
     font-family: var(--mono);
     font-size: 11.5px;
-    color: var(--muted);
-    margin-bottom: 5px;
+    color: var(--ink-muted);
+    margin-bottom: 4px;
     overflow-wrap: anywhere;
   }
-  .trace-meta strong { color: var(--text); }
+  .trace-meta strong { color: var(--ink); }
+
+  .meta-kv {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px 20px;
+    margin-bottom: 14px;
+  }
+  .kv-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .kv-k {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-muted);
+  }
+  .kv-v {
+    font-size: 12.5px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
 
   pre {
-    background: #0a0b0e;
-    border: 1px solid var(--border);
+    background: #060a13;
+    border: 1px solid var(--rule);
     border-radius: var(--radius-sm);
-    padding: 12px;
+    padding: 14px;
     overflow-x: auto;
     font-family: var(--mono);
-    font-size: 11.5px;
-    line-height: 1.5;
-    color: var(--text-2);
-    max-height: 300px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--ink-2);
+    max-height: 360px;
     margin: 8px 0 0;
   }
 
-  /* Bulletin & Learning 3-Step Workflow */
-  .stepper {
+  /* Clean Data Tables */
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .data-table th, .data-table td {
+    padding: 10px 12px 10px 0;
+    text-align: left;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+  .data-table th {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+  .data-table tr:last-child td { border-bottom: none; }
+
+  .state-text {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .state-text.sage { color: var(--sage); }
+  .state-text.amber { color: var(--amber); }
+  .state-text.rust { color: var(--rust); }
+  .state-text.muted { color: var(--ink-muted); }
+
+  /* =====================================================
+     EDITORIAL SECONDARY VIEWS (Bulletins, New Return, Report)
+     ===================================================== */
+  .page-wrap {
+    max-width: 1080px;
+    padding-top: 28px;
+  }
+  .page-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 24px;
+  }
+  .page-title {
+    margin: 0 0 4px;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .page-sub {
+    margin: 0;
+    font-size: 14px;
+    color: var(--ink-muted);
+  }
+
+  /* 3-Step Editorial Progress Rail */
+  .step-rail {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 20px;
-  }
-  @media (max-width: 820px) {
-    .stepper { grid-template-columns: 1fr; }
-  }
-  .step-pill {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 14px 16px;
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-  }
-  .step-pill.active-step { border-color: var(--accent-border); background: rgba(167, 153, 255, 0.05); }
-  .step-pill.done-step { border-color: var(--green-border); }
-  .step-num {
-    width: 24px;
-    height: 24px;
-    border-radius: 999px;
-    background: var(--surface-3);
-    border: 1px solid var(--border-strong);
-    color: var(--text);
-    font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    margin-top: 1px;
-  }
-  .step-pill.active-step .step-num {
-    background: var(--accent-soft);
-    border-color: var(--accent-border);
-    color: var(--accent);
-  }
-  .step-pill.done-step .step-num {
-    background: var(--green-bg);
-    border-color: var(--green-border);
-    color: var(--green);
-  }
-  .step-title { font-size: 13.5px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
-  .step-desc { font-size: 12px; color: var(--muted); }
-
-  .workflow-stack {
-    display: flex;
-    flex-direction: column;
     gap: 20px;
+    padding-bottom: 22px;
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 28px;
+  }
+  @media (max-width: 780px) {
+    .step-rail { grid-template-columns: 1fr; gap: 14px; }
+  }
+  .step-item {
+    padding-top: 10px;
+    border-top: 2px solid var(--rule);
+  }
+  .step-item.current { border-top-color: var(--action-text); }
+  .step-item.done { border-top-color: var(--sage); }
+  .step-eyebrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-muted);
+    margin-bottom: 4px;
+  }
+  .step-item.current .step-eyebrow { color: var(--action-text); }
+  .step-item.done .step-eyebrow { color: var(--sage); }
+  .step-name {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    margin-bottom: 2px;
+  }
+  .step-detail {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .next-action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    background: var(--surface);
+    border-left: 3px solid var(--action-text);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    margin-bottom: 28px;
+    font-size: 13.5px;
+  }
+  .next-action-bar strong { color: var(--action-text); font-weight: 600; margin-right: 6px; }
+
+  .editorial-section {
+    padding-bottom: 32px;
+    margin-bottom: 32px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .editorial-section:last-child { border-bottom: none; margin-bottom: 0; }
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+  .sec-head h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+  }
+  .sec-kicker {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--action-text);
+    margin-right: 8px;
+  }
+  .subsection-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--ink-muted);
+    margin: 22px 0 10px;
   }
 
   /* Forms */
   .form-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 12px;
+    gap: 14px;
   }
   @media (max-width: 560px) {
     .form-grid { grid-template-columns: 1fr; }
   }
-  .field {
+  label.field {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    min-width: 0;
-  }
-  .field label, label.field {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    font-size: 12px;
+    gap: 6px;
+    font-size: 12.5px;
     font-weight: 500;
-    color: var(--text-2);
+    color: var(--ink-2);
     min-width: 0;
   }
   input, select, textarea {
     width: 100%;
     min-width: 0;
-    background: var(--bg);
-    border: 1px solid var(--border-strong);
-    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--rule-strong);
+    color: var(--ink);
     border-radius: var(--radius-sm);
-    padding: 8px 10px;
+    padding: 9px 11px;
     font-family: var(--sans);
     font-size: 13.5px;
-    line-height: 1.4;
+    line-height: 1.45;
     transition: border-color 0.14s ease, background 0.14s ease;
   }
   input.mono-in, textarea.mono-in { font-family: var(--mono); font-size: 12.5px; }
-  input:hover, select:hover, textarea:hover { border-color: rgba(255, 255, 255, 0.24); }
+  input:hover, select:hover, textarea:hover { border-color: rgba(214, 226, 255, 0.28); }
   input:focus, select:focus, textarea:focus {
     outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(167, 153, 255, 0.22);
+    border-color: var(--action-text);
+    box-shadow: 0 0 0 2px rgba(157, 176, 229, 0.2);
   }
   textarea { resize: vertical; }
 
   details.adv-details {
     margin-top: 14px;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
   }
   details.adv-details > summary {
     cursor: pointer;
-    padding: 10px 14px;
+    padding: 10px 2px;
     font-size: 12.5px;
     font-weight: 500;
-    color: var(--text-2);
+    color: var(--ink-muted);
     list-style: none;
     display: flex;
     align-items: center;
@@ -1034,68 +1165,40 @@ UI_HTML = r"""<!doctype html>
     gap: 8px;
   }
   details.adv-details > summary::-webkit-details-marker { display: none; }
+  details.adv-details > summary:hover { color: var(--ink); }
   details.adv-details > summary::after {
     content: "Show";
-    font-size: 11.5px;
-    color: var(--accent);
-    font-weight: 600;
+    font-size: 12px;
+    color: var(--action-text);
+    font-weight: 500;
   }
   details.adv-details[open] > summary::after { content: "Hide"; }
-  .adv-body {
-    padding: 12px 14px 14px;
-    border-top: 1px solid var(--border);
-  }
+  .adv-body { padding: 4px 0 16px; }
 
   .actions-row {
     display: flex;
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-    margin-top: 14px;
+    margin-top: 16px;
   }
 
-  /* Inline Status / Evidence Preview Banner */
-  .status-box {
+  /* Inline status messages */
+  .status-line {
     margin-top: 14px;
-    padding: 13px 15px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--surface-2);
+    padding: 11px 14px;
+    border-left: 3px solid var(--action-text);
+    background: var(--surface);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
     font-size: 13px;
   }
-  .status-box.loading { border-color: var(--accent-border); background: var(--accent-soft); }
-  .status-box.verified { border-color: var(--green-border); background: var(--green-bg); }
-  .status-box.rejected { border-color: var(--coral-border); background: var(--coral-bg); }
-  .status-box.hold { border-color: var(--amber-border); background: var(--amber-bg); }
-  .status-box-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-weight: 600;
-    margin-bottom: 6px;
-  }
-  .status-box.verified .status-box-title { color: var(--green); }
-  .status-box.rejected .status-box-title { color: var(--coral); }
-  .status-box.hold .status-box-title { color: var(--amber); }
-  .status-box.loading .status-box-title { color: var(--accent); }
-
-  .divider-label {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin: 28px 0 14px;
-    color: var(--muted);
-    font-size: 11.5px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-  .divider-label::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: var(--border);
-  }
+  .status-line.verified { border-left-color: var(--sage); }
+  .status-line.rejected { border-left-color: var(--rust); }
+  .status-line.hold { border-left-color: var(--amber); }
+  .status-line-title { font-weight: 600; margin-bottom: 3px; }
+  .status-line.verified .status-line-title { color: var(--sage); }
+  .status-line.rejected .status-line-title { color: var(--rust); }
+  .status-line.hold .status-line-title { color: var(--amber); }
 
   /* Toast */
   .toast {
@@ -1104,9 +1207,9 @@ UI_HTML = r"""<!doctype html>
     right: 20px;
     padding: 12px 16px;
     border-radius: var(--radius);
-    background: var(--surface-2);
-    border: 1px solid var(--accent-border);
-    color: var(--text);
+    background: var(--surface-soft);
+    border: 1px solid var(--action-rule);
+    color: var(--ink);
     font-size: 13px;
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
     z-index: 60;
@@ -1115,18 +1218,25 @@ UI_HTML = r"""<!doctype html>
     line-height: 1.45;
   }
 
-  /* Mobile polish */
+  /* Narrow mobile layout (390px) */
   @media (max-width: 640px) {
-    .topbar-inner { padding: 10px 14px; gap: 10px; }
+    .topbar-inner { padding: 10px 16px; gap: 10px; }
     .brand-nav { gap: 10px; width: 100%; justify-content: space-between; }
+    .tab { padding: 8px 9px; font-size: 13px; }
     .topbar-actions { width: 100%; justify-content: space-between; }
     .topbar-actions button.primary { flex: 1; }
-    .runtime-drawer-inner { padding: 10px 14px; }
-    main { padding: 14px 14px 44px; }
-    .card-head { padding: 12px 14px; }
-    .card-body { padding: 14px; }
-    .outcome-headline { font-size: 18px; }
-    .fee-big { font-size: 21px; }
+    .runtime-drawer-inner { padding: 10px 16px; }
+    main { padding: 0 16px 44px; }
+    .decision-stage { padding: 14px 0 24px; }
+    .lead-headline { font-size: 21px; margin-bottom: 12px; }
+    .comparison-band { padding: 14px 0; margin-bottom: 16px; }
+    .comparison-row { gap: 10px; }
+    .comp-figure { font-size: 32px; margin: 2px 0; }
+    .comparison-reason { margin-top: 12px; padding-top: 12px; }
+    .reason-text { font-size: 14px; }
+    .evidence-doc { padding: 15px 16px 13px; }
+    .doc-passage { font-size: 14.5px; }
+    .page-title { font-size: 21px; }
   }
 </style>
 </head>
@@ -1137,7 +1247,7 @@ UI_HTML = r"""<!doctype html>
   <div class="topbar-inner">
     <div class="brand-nav">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">ER</span>
+        <span class="brand-dot" aria-hidden="true"></span>
         <h1>Exception Replay</h1>
       </div>
       <nav class="nav-tabs" id="tab-bar" role="tablist" aria-label="Console views">
@@ -1159,379 +1269,340 @@ UI_HTML = r"""<!doctype html>
 
 <aside class="runtime-drawer hidden" id="runtime-drawer" aria-label="Runtime status and diagnostics">
   <div class="runtime-drawer-inner">
-    <div class="runtime-pills">
-      <span class="pill" id="meko-pill">Connecting to local Meko…</span>
-      <span class="pill mono" id="dp-pill">datapack: —</span>
-      <span class="pill hidden" id="yb-pill">YugabyteDB YSQL</span>
+    <div class="runtime-items">
+      <span class="runtime-item" id="meko-pill">Connecting to local Meko…</span>
+      <span class="runtime-item mono" id="dp-pill">datapack: —</span>
+      <span class="runtime-item hidden" id="yb-pill">YugabyteDB YSQL</span>
     </div>
     <div class="actions-row" style="margin-top:0">
-      <button type="button" class="ghost sm" id="btn-refresh">Refresh Live Meko</button>
+      <button type="button" class="ghost sm" id="btn-refresh">Refresh Meko</button>
       <button type="button" class="ghost sm" id="btn-report">Generate Audit Report</button>
     </div>
   </div>
 </aside>
 
 <main id="main-content" tabindex="-1">
-  <!-- TAB 1: RETURNS DASHBOARD & DECISION INSPECTOR -->
-  <section id="tab-decisions" role="tabpanel" aria-label="Returns dashboard">
-    <div class="dash-toolbar">
-      <div class="filters" id="filter-bar" role="group" aria-label="Filter returns">
-        <button type="button" class="chip active" aria-pressed="true" data-filter="ALL">All <span class="cnt" id="cnt-ALL">—</span></button>
-        <button type="button" class="chip" aria-pressed="false" data-filter="IMPACTED">Changed <span class="cnt" id="cnt-IMPACTED">—</span></button>
-        <button type="button" class="chip" aria-pressed="false" data-filter="HOLD_FOR_REVIEW">Needs review <span class="cnt" id="cnt-HOLD_FOR_REVIEW">—</span></button>
-        <button type="button" class="chip" aria-pressed="false" data-filter="AWAITING_REPLAY">Awaiting replay <span class="cnt" id="cnt-AWAITING_REPLAY">—</span></button>
-        <button type="button" class="chip" aria-pressed="false" data-filter="STALE">Superseded rule <span class="cnt" id="cnt-STALE">—</span></button>
-        <button type="button" class="chip" aria-pressed="false" data-filter="APPROVE_EXCEPTION_RETURN">Waiver 0% <span class="cnt" id="cnt-APPROVE_EXCEPTION_RETURN">—</span></button>
-        <button type="button" class="chip" aria-pressed="false" data-filter="STANDARD_POLICY_RETURN">Standard 15% <span class="cnt" id="cnt-STANDARD_POLICY_RETURN">—</span></button>
-      </div>
-      <div class="summary-inline" id="kpi-strip" aria-live="polite"></div>
-    </div>
-
-    <div class="split">
-      <!-- Compact Returns List -->
-      <div class="card">
-        <div class="card-head">
-          <h2>Returns</h2>
+  <!-- TAB 1: RETURNS (CENTERPIECE) -->
+  <section id="tab-decisions" role="tabpanel" aria-label="Returns">
+    <div class="returns-shell">
+      <aside class="case-rail" aria-label="Return cases">
+        <div class="rail-head">
+          <h2 class="rail-title">Returns</h2>
           <span class="muted mono" id="decision-count">—</span>
         </div>
-        <div class="list-scroll">
+        <div class="rail-filters" id="filter-bar" role="group" aria-label="Filter return cases">
+          <button type="button" class="chip active" aria-pressed="true" data-filter="ALL">All <span class="cnt" id="cnt-ALL">—</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="IMPACTED">Changed <span class="cnt" id="cnt-IMPACTED">—</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="HOLD_FOR_REVIEW">Review <span class="cnt" id="cnt-HOLD_FOR_REVIEW">—</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="AWAITING_REPLAY">Pending <span class="cnt" id="cnt-AWAITING_REPLAY">—</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="STALE">Superseded <span class="cnt" id="cnt-STALE">—</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="APPROVE_EXCEPTION_RETURN">0% <span class="cnt" id="cnt-APPROVE_EXCEPTION_RETURN">—</span></button>
+          <button type="button" class="chip" aria-pressed="false" data-filter="STANDARD_POLICY_RETURN">15% <span class="cnt" id="cnt-STANDARD_POLICY_RETURN">—</span></button>
+        </div>
+        <div class="rail-list-wrap">
           <table class="returns-table" aria-label="Return decisions">
             <tbody id="decisions-tbody"></tbody>
           </table>
         </div>
-      </div>
+      </aside>
 
-      <!-- Decision Inspector -->
-      <div class="card" id="inspector-card" aria-live="polite">
-        <div class="card-head">
-          <div class="inspector-head-meta">
-            <div class="inspector-id-group">
-              <h2 class="mono" id="inspector-title">Select a return</h2>
-            </div>
-            <span class="pill" id="inspector-verify">No decision selected</span>
+      <article class="decision-stage" id="inspector-card" aria-live="polite">
+        <div class="case-eyebrow">
+          <div class="case-eyebrow-left">
+            <span class="id-strong" id="inspector-title">Select a return</span>
+            <span id="inspector-context-inline"></span>
           </div>
+          <span class="verify-indicator" id="inspector-verify"></span>
         </div>
-        <div class="card-body" id="inspector-body">
-          <p class="muted" style="margin:0">Select a return from the list to inspect its outcome, compare the original decision against current policy, review the backing supplier bulletin clause, and expand cryptographic traces.</p>
+        <div id="inspector-body">
+          <p class="muted">Select a case on the left to inspect its policy outcome, before-and-after replay comparison, and supporting supplier evidence.</p>
         </div>
-      </div>
+      </article>
     </div>
   </section>
 
-  <!-- TAB 2: BULLETIN & LEARNING WORKFLOW + POLICY REVISIONS -->
-  <section id="tab-revisions" class="hidden" role="tabpanel" aria-label="Bulletin and learning workflow">
-    <div class="stepper" id="workflow-stepper" aria-label="Bulletin-backed learning steps">
-      <div class="step-pill active-step" id="step-pill-1">
-        <span class="step-num" aria-hidden="true">1</span>
+  <!-- TAB 2: BULLETINS & LEARNING -->
+  <section id="tab-revisions" class="hidden" role="tabpanel" aria-label="Bulletins and learning">
+    <div class="page-wrap">
+      <div class="page-header">
         <div>
-          <div class="step-title">Add supplier bulletin</div>
-          <div class="step-desc" id="step-status-1">Index original text in Meko KB + SHA-256 artifact</div>
+          <h2 class="page-title">Bulletins &amp; Governed Learning</h2>
+          <p class="page-sub">Index a supplier bulletin in Meko KB, verify the supporting clause against its SHA-256 artifact, then promote the scoped alias mapping.</p>
         </div>
       </div>
-      <div class="step-pill" id="step-pill-2">
-        <span class="step-num" aria-hidden="true">2</span>
-        <div>
-          <div class="step-title">Preview supporting clause</div>
-          <div class="step-desc" id="step-status-2">Verify verbatim clause from bound KB document</div>
-        </div>
-      </div>
-      <div class="step-pill" id="step-pill-3">
-        <span class="step-num" aria-hidden="true">3</span>
-        <div>
-          <div class="step-title">Approve scoped learning</div>
-          <div class="step-desc" id="step-status-3">Promote verified mapping to Meko Collective Memory</div>
-        </div>
-      </div>
-    </div>
 
-    <div class="workflow-stack">
-      <!-- STEP 1: SUPPLIER BULLETINS -->
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2>Step 1 · Add Supplier Bulletin (Meko KB + Immutable Artifact)</h2>
-            <div class="muted" style="font-size:12px;margin-top:2px">Activated only after Meko KB indexing completes and real KB document ID is bound to the SHA-256 artifact.</div>
-          </div>
+      <div class="step-rail" id="workflow-stepper" aria-label="Bulletin workflow progress">
+        <div class="step-item current" id="step-pill-1">
+          <div class="step-eyebrow"><span>Step 01</span><span id="step-state-1">Active</span></div>
+          <div class="step-name">Add supplier bulletin</div>
+          <div class="step-detail" id="step-status-1">Index original text in Meko KB + SHA-256 artifact</div>
+        </div>
+        <div class="step-item" id="step-pill-2">
+          <div class="step-eyebrow"><span>Step 02</span><span id="step-state-2">Pending</span></div>
+          <div class="step-name">Preview supporting clause</div>
+          <div class="step-detail" id="step-status-2">Verify verbatim clause from bound KB document</div>
+        </div>
+        <div class="step-item" id="step-pill-3">
+          <div class="step-eyebrow"><span>Step 03</span><span id="step-state-3">Pending</span></div>
+          <div class="step-name">Approve scoped learning</div>
+          <div class="step-detail" id="step-status-3">Promote verified mapping to Collective Memory</div>
+        </div>
+      </div>
+
+      <div class="next-action-bar" id="next-action-bar" aria-live="polite">
+        <div><strong>Next action</strong> <span id="next-action-text">Index Supplier Bulletin v1 in Meko KB to establish verified source evidence.</span></div>
+      </div>
+
+      <!-- STEP 01 -->
+      <section class="editorial-section">
+        <div class="sec-head">
+          <h2><span class="sec-kicker">01</span>Add Supplier Bulletin</h2>
           <div class="actions-row" id="bulletin-preset-bar" style="margin-top:0">
-            <button type="button" class="ghost sm" data-bpreset="v1">Preset: Bulletin v1</button>
-            <button type="button" class="ghost sm" data-bpreset="v2">Preset: Supersede v2</button>
+            <button type="button" class="ghost sm" data-bpreset="v1">Load v1 preset</button>
+            <button type="button" class="ghost sm" data-bpreset="v2">Load v2 supersession preset</button>
           </div>
         </div>
-        <div class="card-body">
-          <form id="bulletin-form">
-            <div class="form-grid">
-              <label class="field">Bulletin ID <input class="mono-in" name="bulletin_id" id="bul-id" value="SUP-XREF-NB-4402" required /></label>
-              <label class="field">Version <input class="mono-in" name="version" id="bul-ver" type="number" value="1" min="1" required /></label>
-              <label class="field">Supplier ID <input class="mono-in" name="supplier_id" id="bul-sup-id" value="SUP-NORTHBAY" required /></label>
-              <label class="field">Part SKU <input class="mono-in" name="sku" id="bul-sku" value="BRG-4402-SEAL" required /></label>
-            </div>
-            <label class="field" style="margin-top:12px">Bulletin Title
-              <input name="title" id="bul-title" value="NorthBay 4402 Nitrile Lip Cross-Reference v1" required />
-            </label>
-            <label class="field" style="margin-top:12px">Original Supplier Bulletin Text
-              <textarea name="body_text" id="bul-body" rows="3" required># Supplier Bulletin SUP-XREF-NB-4402 v1
+        <form id="bulletin-form">
+          <div class="form-grid">
+            <label class="field">Bulletin ID <input class="mono-in" name="bulletin_id" id="bul-id" value="SUP-XREF-NB-4402" required /></label>
+            <label class="field">Version <input class="mono-in" name="version" id="bul-ver" type="number" value="1" min="1" required /></label>
+            <label class="field">Supplier ID <input class="mono-in" name="supplier_id" id="bul-sup-id" value="SUP-NORTHBAY" required /></label>
+            <label class="field">Part SKU <input class="mono-in" name="sku" id="bul-sku" value="BRG-4402-SEAL" required /></label>
+          </div>
+          <label class="field" style="margin-top:14px">Bulletin Title
+            <input name="title" id="bul-title" value="NorthBay 4402 Nitrile Lip Cross-Reference v1" required />
+          </label>
+          <label class="field" style="margin-top:14px">Original Supplier Bulletin Text
+            <textarea name="body_text" id="bul-body" rows="3" required># Supplier Bulletin SUP-XREF-NB-4402 v1
 
 NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL (sealed radial ball bearing 4402 with nitrile rubber lip). Open-cage BRG-4402-OPEN is excluded.</textarea>
-            </label>
-
-            <details class="adv-details">
-              <summary>Advanced bulletin metadata (supersedes version, supplier name, effective window)</summary>
-              <div class="adv-body">
-                <div class="form-grid">
-                  <label class="field">Supersedes Version # <input class="mono-in" name="supersedes_version" id="bul-sup-ver" type="number" value="" placeholder="Blank for v1" /></label>
-                  <label class="field">Supplier Name <input name="supplier_name" id="bul-sup-name" value="NorthBay Precision Components" /></label>
-                  <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" id="bul-from" value="2026-12-01T00:00:00Z" required /></label>
-                  <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" id="bul-until" value="2027-03-31T23:59:59Z" required /></label>
-                </div>
+          </label>
+          <details class="adv-details">
+            <summary>Advanced bulletin metadata (supersedes version, supplier name, effective dates)</summary>
+            <div class="adv-body">
+              <div class="form-grid">
+                <label class="field">Supersedes Version # <input class="mono-in" name="supersedes_version" id="bul-sup-ver" type="number" value="" placeholder="Blank for v1" /></label>
+                <label class="field">Supplier Name <input name="supplier_name" id="bul-sup-name" value="NorthBay Precision Components" /></label>
+                <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" id="bul-from" value="2026-12-01T00:00:00Z" required /></label>
+                <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" id="bul-until" value="2027-03-31T23:59:59Z" required /></label>
               </div>
-            </details>
-
-            <div id="bulletin-status-banner" class="status-box hidden" aria-live="polite"></div>
-
-            <div class="actions-row">
-              <button type="submit" id="btn-submit-bulletin">Index &amp; Activate Bulletin in Meko KB</button>
             </div>
-          </form>
-
-          <div style="margin-top:18px">
-            <div class="section-label">Indexed Supplier Bulletins in Meko KB</div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Bulletin &amp; Version</th>
-                    <th>State</th>
-                    <th>Supplier &amp; SKU</th>
-                    <th>KB Document ID</th>
-                    <th>Artifact SHA-256</th>
-                  </tr>
-                </thead>
-                <tbody id="bulletins-tbody"></tbody>
-              </table>
-            </div>
+          </details>
+          <div id="bulletin-status-banner" class="status-line hidden" aria-live="polite"></div>
+          <div class="actions-row">
+            <button type="submit" id="btn-submit-bulletin" class="primary">Index &amp; Activate Bulletin in Meko KB</button>
           </div>
-        </div>
-      </div>
+        </form>
 
-      <!-- STEP 2 & 3: PREVIEW CLAUSE & APPROVE LEARNING -->
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2>Step 2 &amp; 3 · Preview Supporting Clause &amp; Approve Scoped Learning</h2>
-            <div class="muted" style="font-size:12px;margin-top:2px">Learning interprets messy warehouse notes only; exact scope and typed policy always control waivers.</div>
+        <div class="subsection-label">Indexed Supplier Bulletins</div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Bulletin &amp; Version</th>
+                <th>State</th>
+                <th>Supplier &amp; SKU</th>
+                <th>KB Document ID</th>
+                <th>Artifact SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="bulletins-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- STEP 02 & 03 -->
+      <section class="editorial-section">
+        <div class="sec-head">
+          <h2><span class="sec-kicker">02 · 03</span>Preview Clause &amp; Approve Scoped Learning</h2>
+          <span class="muted" style="font-size:12.5px">Interprets raw dock wording only; typed policy still controls waivers</span>
+        </div>
+        <form id="learning-form">
+          <div class="form-grid">
+            <label class="field">Mapping ID <input class="mono-in" name="mapping_id" value="MAP-NB-4402-WH01" required /></label>
+            <label class="field">Evidence Bulletin ID <input class="mono-in" name="evidence_bulletin_id" id="learn-bul-id" value="SUP-XREF-NB-4402" required /></label>
+            <label class="field">Bulletin Version <input class="mono-in" name="evidence_bulletin_version" id="learn-bul-ver" type="number" value="1" min="1" required /></label>
+            <label class="field">Reviewer <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
           </div>
-        </div>
-        <div class="card-body">
-          <form id="learning-form">
-            <div class="form-grid">
-              <label class="field">Mapping ID <input class="mono-in" name="mapping_id" value="MAP-NB-4402-WH01" required /></label>
-              <label class="field">Evidence Bulletin ID <input class="mono-in" name="evidence_bulletin_id" id="learn-bul-id" value="SUP-XREF-NB-4402" required /></label>
-              <label class="field">Bulletin Version <input class="mono-in" name="evidence_bulletin_version" id="learn-bul-ver" type="number" value="1" min="1" required /></label>
-              <label class="field">Approved By <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
-            </div>
-
-            <div class="form-grid" style="margin-top:12px">
-              <label class="field">Warehouse Source Phrase <input name="source_phrase" value="NorthBay 4402 nitrile lip bearing" required /></label>
-              <label class="field">Canonical Supplier ID <input class="mono-in" name="canonical_supplier_id" value="SUP-NORTHBAY" required /></label>
-              <label class="field">Canonical SKU <input class="mono-in" name="canonical_sku" value="BRG-4402-SEAL" required /></label>
-            </div>
-
-            <label class="field" style="margin-top:12px">Approval Reason
-              <input name="reason" value="Verified against Meko KB supplier bulletin cross-reference after recurring dock hold." required />
-            </label>
-
-            <details class="adv-details">
-              <summary>Advanced evidence &amp; scope fields (warehouses, qualifiers, aliases, revision, validity)</summary>
-              <div class="adv-body">
-                <div class="form-grid">
-                  <label class="field">Revision # <input class="mono-in" name="revision" type="number" value="1" min="1" required /></label>
-                  <label class="field">Warehouse Scope <input class="mono-in" name="warehouse_scope" value="WH-MIDWEST-01, WH-EAST-02" required /></label>
-                  <label class="field">Canonical Supplier Name <input name="canonical_supplier_name" value="NorthBay Precision Components" /></label>
-                  <label class="field">Approval Status
-                    <select name="approval_status">
-                      <option value="approved">Approved (promote to Meko Collective Memory)</option>
-                      <option value="draft_pending_ops">Draft (unpromoted — holds returns)</option>
-                      <option value="revoked">Revoked (retires older mapping)</option>
-                    </select>
-                  </label>
-                  <label class="field">Required Qualifiers <input name="required_qualifiers" value="seal, sealed, nitrile, lip" /></label>
-                  <label class="field">Forbidden Qualifiers <input name="forbidden_qualifiers" value="open, unsealed, open-cage, shielded" /></label>
-                  <label class="field">Supplier Aliases <input name="supplier_aliases" value="northbay, north bay, nb" /></label>
-                  <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" value="2026-12-01T00:00:00Z" required /></label>
-                  <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
-                </div>
+          <div class="form-grid" style="margin-top:14px">
+            <label class="field">Warehouse Source Phrase <input name="source_phrase" value="NorthBay 4402 nitrile lip bearing" required /></label>
+            <label class="field">Canonical Supplier ID <input class="mono-in" name="canonical_supplier_id" value="SUP-NORTHBAY" required /></label>
+            <label class="field">Canonical SKU <input class="mono-in" name="canonical_sku" value="BRG-4402-SEAL" required /></label>
+          </div>
+          <label class="field" style="margin-top:14px">Approval Reason
+            <input name="reason" value="Verified against Meko KB supplier bulletin cross-reference after recurring dock hold." required />
+          </label>
+          <details class="adv-details">
+            <summary>Advanced evidence &amp; scope fields (warehouses, qualifiers, aliases, revision, validity)</summary>
+            <div class="adv-body">
+              <div class="form-grid">
+                <label class="field">Revision # <input class="mono-in" name="revision" type="number" value="1" min="1" required /></label>
+                <label class="field">Warehouse Scope <input class="mono-in" name="warehouse_scope" value="WH-MIDWEST-01, WH-EAST-02" required /></label>
+                <label class="field">Canonical Supplier Name <input name="canonical_supplier_name" value="NorthBay Precision Components" /></label>
+                <label class="field">Approval Status
+                  <select name="approval_status">
+                    <option value="approved">Approved (promote to Meko Collective Memory)</option>
+                    <option value="draft_pending_ops">Draft (unpromoted — holds returns)</option>
+                    <option value="revoked">Revoked (retires older mapping)</option>
+                  </select>
+                </label>
+                <label class="field">Required Qualifiers <input name="required_qualifiers" value="seal, sealed, nitrile, lip" /></label>
+                <label class="field">Forbidden Qualifiers <input name="forbidden_qualifiers" value="open, unsealed, open-cage, shielded" /></label>
+                <label class="field">Supplier Aliases <input name="supplier_aliases" value="northbay, north bay, nb" /></label>
+                <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" value="2026-12-01T00:00:00Z" required /></label>
+                <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
               </div>
-            </details>
-
-            <div id="evidence-preview-box" class="status-box hidden" aria-live="polite"></div>
-            <div id="learning-status-banner" class="status-box hidden" aria-live="polite"></div>
-
-            <div class="actions-row">
-              <button type="button" id="btn-preview-evidence">2. Preview Supporting Clause in Meko KB</button>
-              <button type="submit" class="primary" id="btn-submit-learning">3. Approve &amp; Publish Learning to Meko</button>
             </div>
-          </form>
+          </details>
 
-          <div style="margin-top:18px">
-            <div class="section-label">Governed Intake Alias Learnings in Meko Collective Memory</div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Mapping &amp; Rev</th>
-                    <th>Governance State</th>
-                    <th>Source Phrase &amp; Scope</th>
-                    <th>Canonical Target</th>
-                    <th>Evidence &amp; Reviewer</th>
-                    <th>Artifact SHA-256</th>
-                  </tr>
-                </thead>
-                <tbody id="learnings-tbody"></tbody>
-              </table>
-            </div>
+          <div id="evidence-preview-box" class="hidden" style="margin-top:16px" aria-live="polite"></div>
+          <div id="learning-status-banner" class="status-line hidden" aria-live="polite"></div>
+
+          <div class="actions-row">
+            <button type="button" id="btn-preview-evidence">Preview Supporting Clause in Meko KB</button>
+            <button type="submit" class="primary" id="btn-submit-learning">Approve &amp; Publish Learning to Meko</button>
           </div>
+        </form>
+
+        <div class="subsection-label">Governed Intake Learnings</div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mapping &amp; Rev</th>
+                <th>State</th>
+                <th>Source Phrase &amp; Scope</th>
+                <th>Canonical Target</th>
+                <th>Source &amp; Reviewer</th>
+                <th>Artifact SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="learnings-tbody"></tbody>
+          </table>
         </div>
-      </div>
-    </div>
+      </section>
 
-    <div class="divider-label">Supplier Exception Policy Revisions</div>
-
-    <div class="workflow-stack">
-      <div class="card">
-        <div class="card-head">
-          <h2>Immutable Exception Revisions in Meko</h2>
-          <span class="muted" style="font-size:12px">Older v1 revisions remain immutable so historical claims stay auditable</span>
+      <!-- POLICY REVISIONS -->
+      <section class="editorial-section">
+        <div class="sec-head">
+          <h2>Supplier Exception Policy Revisions</h2>
+          <span class="muted" style="font-size:12.5px">Immutable historical v1 rules remain verifiable after corrections</span>
         </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th>Exception / Rev</th>
-                <th>Rule State</th>
+                <th>State</th>
                 <th>Supplier &amp; Part SKU</th>
-                <th>Covered Lot Scope</th>
-                <th>Reviewer &amp; Bulletin</th>
-                <th>Meko Artifact &amp; Memory</th>
+                <th>Covered Lots</th>
+                <th>Reviewer &amp; Ref</th>
+                <th>Meko Hash</th>
               </tr>
             </thead>
             <tbody id="revisions-tbody"></tbody>
           </table>
         </div>
-      </div>
 
-      <div class="card">
-        <div class="card-head">
-          <h2>Record Policy Revision Correction</h2>
-          <span class="muted mono" style="font-size:12px">agent: supplier-policy-steward</span>
-        </div>
-        <div class="card-body">
-          <form id="rev-form">
-            <div class="form-grid">
-              <label class="field">Exception ID <input class="mono-in" name="exception_id" value="EXC-NB-402" required /></label>
-              <label class="field">Revision # <input class="mono-in" name="revision" type="number" value="3" min="1" required /></label>
-              <label class="field">Supplier ID <input class="mono-in" name="supplier_id" value="SUP-NORTHBAY" required /></label>
-              <label class="field">Exact SKU <input class="mono-in" name="sku" value="BRG-4402-SEAL" required /></label>
-              <label class="field">Covered Lot Scope <input class="mono-in" name="lot_scope" value="LOT-2026-Q4-A, LOT-2026-Q4-B" /></label>
-              <label class="field">Approval Status
-                <select name="approval_status">
-                  <option value="approved">Approved (promote to shared memory)</option>
-                  <option value="draft_pending_ops">Draft — pending ops sign-off (holds returns)</option>
-                  <option value="revoked">Revoked (retires older approval, no fallback)</option>
-                </select>
-              </label>
-              <label class="field">Approved By <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
-              <label class="field">Bulletin Ref <input class="mono-in" name="bulletin_ref" value="NB-RMA-2026-114-REV3" required /></label>
-            </div>
-            <label class="field" style="margin-top:12px">Reason
-              <input name="reason" value="Supplemental supplier lab update adjusting covered lot scope." required />
-            </label>
-            <details class="adv-details">
-              <summary>Advanced revision metadata (supersedes rev, supplier name, effective window)</summary>
-              <div class="adv-body">
-                <div class="form-grid">
-                  <label class="field">Supersedes Rev # <input class="mono-in" name="supersedes_revision" type="number" value="2" /></label>
-                  <label class="field">Supplier Name <input name="supplier_name" value="NorthBay Precision Components" required /></label>
-                  <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" value="2026-12-11T00:00:00Z" required /></label>
-                  <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
-                </div>
+        <details class="adv-details" style="margin-top:22px">
+          <summary>Record a new human-approved policy revision correction</summary>
+          <div class="adv-body">
+            <form id="rev-form">
+              <div class="form-grid">
+                <label class="field">Exception ID <input class="mono-in" name="exception_id" value="EXC-NB-402" required /></label>
+                <label class="field">Revision # <input class="mono-in" name="revision" type="number" value="3" min="1" required /></label>
+                <label class="field">Supersedes Rev # <input class="mono-in" name="supersedes_revision" type="number" value="2" /></label>
+                <label class="field">Supplier ID <input class="mono-in" name="supplier_id" value="SUP-NORTHBAY" required /></label>
+                <label class="field">Supplier Name <input name="supplier_name" value="NorthBay Precision Components" required /></label>
+                <label class="field">Exact SKU <input class="mono-in" name="sku" value="BRG-4402-SEAL" required /></label>
+                <label class="field">Covered Lot Scope <input class="mono-in" name="lot_scope" value="LOT-2026-Q4-A, LOT-2026-Q4-B" /></label>
+                <label class="field">Approval Status
+                  <select name="approval_status">
+                    <option value="approved">Approved (promote to shared memory)</option>
+                    <option value="draft_pending_ops">Draft — pending ops sign-off (holds returns)</option>
+                    <option value="revoked">Revoked (retires older approval, no fallback)</option>
+                  </select>
+                </label>
+                <label class="field">Approved By <input class="mono-in" name="approved_by" value="ops-director-priya" /></label>
+                <label class="field">Bulletin Ref <input class="mono-in" name="bulletin_ref" value="NB-RMA-2026-114-REV3" required /></label>
+                <label class="field">Effective From (ISO UTC) <input class="mono-in" name="effective_from" value="2026-12-11T00:00:00Z" required /></label>
+                <label class="field">Effective Until (ISO UTC) <input class="mono-in" name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
               </div>
-            </details>
-            <div class="actions-row">
-              <button type="submit" class="primary" id="btn-submit-rev">Write Revision to Meko</button>
-            </div>
-          </form>
-        </div>
-      </div>
+              <label class="field" style="margin-top:12px">Reason
+                <input name="reason" value="Supplemental supplier lab update adjusting covered lot scope." required />
+              </label>
+              <div class="actions-row">
+                <button type="submit" class="primary" id="btn-submit-rev">Write Revision to Meko</button>
+              </div>
+            </form>
+          </div>
+        </details>
+      </section>
     </div>
   </section>
 
-  <!-- TAB 3: LIVE RETURN INTAKE & EVALUATE -->
-  <section id="tab-new-return" class="hidden" role="tabpanel" aria-label="Submit synthetic return">
-    <div class="card">
-      <div class="card-head">
+  <!-- TAB 3: NEW RETURN -->
+  <section id="tab-new-return" class="hidden" role="tabpanel" aria-label="New return">
+    <div class="page-wrap">
+      <div class="page-header">
         <div>
-          <h2>Submit Synthetic Return (2 Independent Meko Agents)</h2>
-          <div class="muted" style="font-size:12px;margin-top:2px">Captures intake via <span class="mono">returns-intake-agent</span>, then opens an independent <span class="mono">returns-evaluator-agent</span> session against live Meko memory.</div>
+          <h2 class="page-title">Submit Synthetic Return</h2>
+          <p class="page-sub">Captures intake with <span class="mono">returns-intake-agent</span>, then evaluates independently with <span class="mono">returns-evaluator-agent</span> against live Meko memory.</p>
         </div>
       </div>
-      <div class="card-body">
-        <div class="section-label">Scenario Presets</div>
-        <div class="filters" id="preset-bar" style="margin-bottom:16px">
-          <button type="button" class="chip" data-preset="messy_hold">Messy Raw Note (Hold)</button>
-          <button type="button" class="chip" data-preset="paraphrase">Held-Out Paraphrase</button>
-          <button type="button" class="chip" data-preset="covered">Covered Lot A</button>
-          <button type="button" class="chip" data-preset="narrowed">Narrowed Lot B</button>
-          <button type="button" class="chip" data-preset="nearmatch">Near-Match SKU</button>
-          <button type="button" class="chip" data-preset="missing">Missing Lot (Hold)</button>
+
+      <div class="subsection-label" style="margin-top:0">Scenario Presets</div>
+      <div class="rail-filters" id="preset-bar" style="margin-bottom:20px;gap:6px">
+        <button type="button" class="chip" data-preset="messy_hold">Messy Raw Note (Hold)</button>
+        <button type="button" class="chip" data-preset="paraphrase">Held-Out Paraphrase</button>
+        <button type="button" class="chip" data-preset="covered">Covered Lot A</button>
+        <button type="button" class="chip" data-preset="narrowed">Narrowed Lot B</button>
+        <button type="button" class="chip" data-preset="nearmatch">Near-Match SKU</button>
+        <button type="button" class="chip" data-preset="missing">Missing Lot (Hold)</button>
+      </div>
+
+      <form id="return-form">
+        <div class="form-grid">
+          <label class="field">Decision ID <input class="mono-in" name="decision_id" id="ret-did" value="DEC-RET-LIVE-01" required /></label>
+          <label class="field">Lot Code <input class="mono-in" name="lot_code" id="ret-lot" value="LOT-2026-Q4-B" placeholder="Blank to test Hold" /></label>
+          <label class="field">Warehouse <input class="mono-in" name="warehouse_code" id="ret-wh" value="WH-MIDWEST-01" /></label>
+          <label class="field">Quantity <input class="mono-in" name="quantity" type="number" value="10" min="1" required /></label>
         </div>
 
-        <form id="return-form">
-          <div class="form-grid">
-            <label class="field">Decision ID <input class="mono-in" name="decision_id" id="ret-did" value="DEC-RET-LIVE-01" required /></label>
-            <label class="field">Lot Code <input class="mono-in" name="lot_code" id="ret-lot" value="LOT-2026-Q4-B" placeholder="Leave blank to test Hold" /></label>
-            <label class="field">Warehouse <input class="mono-in" name="warehouse_code" id="ret-wh" value="WH-MIDWEST-01" /></label>
-            <label class="field">Quantity <input class="mono-in" name="quantity" type="number" value="10" min="1" required /></label>
-          </div>
+        <label class="field" style="margin-top:14px">Raw Unstructured Warehouse / Supplier Note
+          <input name="raw_intake_text" id="ret-raw" value="" placeholder="Used when Supplier ID &amp; SKU are absent on the dock slip" />
+        </label>
 
-          <label class="field" style="margin-top:12px">Raw Unstructured Warehouse / Supplier Note
-            <input name="raw_intake_text" id="ret-raw" value="" placeholder="Used when Supplier ID & SKU are unknown on the dock slip" />
-          </label>
+        <div class="form-grid" style="margin-top:14px">
+          <label class="field">Supplier ID (blank for raw note) <input class="mono-in" name="supplier_id" id="ret-sup" value="SUP-NORTHBAY" /></label>
+          <label class="field">Supplier Name <input name="supplier_name" id="ret-sup-name" value="NorthBay Precision Components" /></label>
+          <label class="field">SKU (blank for raw note) <input class="mono-in" name="sku" id="ret-sku" value="BRG-4402-SEAL" /></label>
+          <label class="field">Part Description <input name="part_description" id="ret-desc" value="Sealed radial ball bearing 4402 (nitrile lip)" /></label>
+        </div>
 
-          <div class="form-grid" style="margin-top:12px">
-            <label class="field">Supplier ID (blank for raw note) <input class="mono-in" name="supplier_id" id="ret-sup" value="SUP-NORTHBAY" /></label>
-            <label class="field">Supplier Name <input name="supplier_name" id="ret-sup-name" value="NorthBay Precision Components" /></label>
-            <label class="field">SKU (blank for raw note) <input class="mono-in" name="sku" id="ret-sku" value="BRG-4402-SEAL" /></label>
-            <label class="field">Part Description <input name="part_description" id="ret-desc" value="Sealed radial ball bearing 4402 (nitrile lip)" /></label>
-          </div>
+        <label class="field" style="margin-top:14px">Intake Notes
+          <input name="intake_notes" id="ret-notes" value="Live operator console submission testing current active Meko revision." />
+        </label>
 
-          <label class="field" style="margin-top:12px">Intake Notes
-            <input name="intake_notes" id="ret-notes" value="Live operator console submission testing current active Meko revision." />
-          </label>
-
-          <div class="actions-row">
-            <button type="submit" class="primary" id="btn-submit-return">Run Intake Agent → Independent Evaluator</button>
-          </div>
-        </form>
-      </div>
+        <div class="actions-row">
+          <button type="submit" class="primary" id="btn-submit-return">Run Intake &amp; Independent Evaluator</button>
+        </div>
+      </form>
     </div>
   </section>
 
   <!-- TAB 4: AUDIT REPORT -->
   <section id="tab-report" class="hidden" role="tabpanel" aria-label="Audit report">
-    <div class="card">
-      <div class="card-head">
+    <div class="page-wrap">
+      <div class="page-header">
         <div>
-          <h2>Generated Audit Report</h2>
-          <div class="muted" style="font-size:12px;margin-top:2px">Synthesized from live Meko cross-agent traces and stored as an immutable SHA-256 artifact.</div>
+          <h2 class="page-title">Audit Report</h2>
+          <p class="page-sub">Synthesized from live Meko cross-agent traces and stored as an immutable SHA-256 artifact.</p>
         </div>
-        <div class="actions-row" style="margin-top:0">
-          <button type="button" class="primary" id="btn-regen-report">Regenerate &amp; Save to Meko</button>
-        </div>
+        <button type="button" class="primary" id="btn-regen-report">Regenerate &amp; Save to Meko</button>
       </div>
-      <div class="card-body">
-        <div id="report-meta" class="muted mono wrap-any" style="margin-bottom:12px"></div>
-        <pre id="report-md" style="max-height:640px;white-space:pre-wrap">Click "Regenerate &amp; Save to Meko" to synthesize and verify the report from live Meko traces.</pre>
-      </div>
+      <div id="report-meta" class="muted mono wrap-any" style="margin-bottom:14px"></div>
+      <pre id="report-md" style="max-height:660px;white-space:pre-wrap">Click "Regenerate &amp; Save to Meko" to synthesize and verify from live Meko traces.</pre>
     </div>
   </section>
 </main>
@@ -1568,42 +1639,19 @@ function esc(s) {
 function showToast(msg, isErr=false) {
   const t = document.getElementById('toast');
   t.textContent = msg;
-  t.style.borderColor = isErr ? 'var(--coral-border)' : 'var(--accent-border)';
+  t.style.borderColor = isErr ? 'rgba(223,123,123,0.45)' : 'var(--action-rule)';
   t.style.display = 'block';
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => { t.style.display = 'none'; }, 4800);
+  window._toastTimer = setTimeout(() => { t.style.display = 'none'; }, 4500);
 }
 
-function outcomeMeta(outcome, feePct) {
-  if (outcome === 'APPROVE_EXCEPTION_RETURN') {
-    const fee = feePct != null ? `${feePct}%` : '0%';
-    return { title: `Exception Waiver Approved`, feeText: `${fee} fee`, cls: 'b-green', tone: 'green', icon: '✓' };
-  }
-  if (outcome === 'STANDARD_POLICY_RETURN') {
-    const fee = feePct != null ? `${feePct}%` : '15%';
-    return { title: `Standard Return Policy`, feeText: `${fee} fee`, cls: 'b-neutral', tone: 'neutral', icon: '•' };
-  }
-  if (outcome === 'HOLD_FOR_REVIEW') {
-    return { title: `Held for Human Review`, feeText: `Hold`, cls: 'b-amber', tone: 'amber', icon: '!' };
-  }
-  return { title: outcome || 'Unknown', feeText: '—', cls: 'b-neutral', tone: 'neutral', icon: '•' };
+function formatShortTs(iso) {
+  if (!iso) return '—';
+  const s = String(iso).trim();
+  return s.length >= 16 ? s.slice(0, 16).replace('T', ' ') + ' UTC' : s;
 }
 
-function outcomeBadge(o, feePct=null) {
-  const m = outcomeMeta(o, feePct);
-  const label = o === 'HOLD_FOR_REVIEW' ? m.title : `${m.title} · ${m.feeText}`;
-  return `<span class="badge ${m.cls}"><span aria-hidden="true">${m.icon}</span>${esc(label)}</span>`;
-}
-
-function deltaBadge(d) {
-  if (!d) return `<span class="badge b-amber"><span aria-hidden="true">◔</span>Awaiting replay</span>`;
-  if (d === 'IMPACTED_OUTCOME_CHANGED') return `<span class="badge b-coral"><span aria-hidden="true">✕</span>Changed on replay</span>`;
-  if (d === 'UNCHANGED_STILL_COVERED') return `<span class="badge b-green"><span aria-hidden="true">✓</span>Still covered</span>`;
-  if (d === 'UNCHANGED_HOLD') return `<span class="badge b-amber"><span aria-hidden="true">!</span>Still held</span>`;
-  return `<span class="badge b-neutral"><span aria-hidden="true">•</span>Unchanged</span>`;
-}
-
-function feeLabelShort(outcome, feePct) {
+function feeFigure(outcome, feePct) {
   if (outcome === 'HOLD_FOR_REVIEW') return 'Hold';
   if (feePct != null) return `${feePct}%`;
   if (outcome === 'APPROVE_EXCEPTION_RETURN') return '0%';
@@ -1611,16 +1659,78 @@ function feeLabelShort(outcome, feePct) {
   return '—';
 }
 
-function compactReason(text, maxLen=165) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return 'Evaluated against active Meko policy records.';
-  return clean.length > maxLen ? clean.slice(0, maxLen - 1).trimEnd() + '…' : clean;
+function outcomeShortLabel(outcome) {
+  if (outcome === 'APPROVE_EXCEPTION_RETURN') return 'Exception waiver';
+  if (outcome === 'STANDARD_POLICY_RETURN') return 'Standard policy';
+  if (outcome === 'HOLD_FOR_REVIEW') return 'Held for human review';
+  return outcome || 'Unknown';
 }
 
-function formatShortTs(iso) {
-  if (!iso) return '—';
-  const s = String(iso).trim();
-  return s.length >= 16 ? s.slice(0, 16).replace('T', ' ') + ' UTC' : s;
+function highlightPassage(rawText, phrases) {
+  const text = String(rawText || '');
+  const cleanPhrases = (phrases || [])
+    .map(p => String(p || '').trim())
+    .filter(p => p.length >= 4);
+  if (!cleanPhrases.length) return esc(text);
+
+  const lower = text.toLowerCase();
+  const spans = [];
+  for (const ph of cleanPhrases) {
+    if (spans.length >= 2) break;
+    const idx = lower.indexOf(ph.toLowerCase());
+    if (idx === -1) continue;
+    const end = idx + ph.length;
+    const overlaps = spans.some(([s, e]) => idx < e && end > s);
+    if (!overlaps) spans.push([idx, end]);
+  }
+  if (!spans.length) return esc(text);
+  spans.sort((a, b) => a[0] - b[0]);
+
+  let out = '';
+  let cursor = 0;
+  for (const [s, e] of spans) {
+    out += esc(text.slice(cursor, s));
+    out += `<mark class="doc-hl">${esc(text.slice(s, e))}</mark>`;
+    cursor = e;
+  }
+  out += esc(text.slice(cursor));
+  return out;
+}
+
+function buildLeadHeadline(orig, rep) {
+  if (rep && rep.impacted) {
+    const bOut = orig.outcome;
+    const aOut = rep.after.outcome;
+    if (bOut !== 'HOLD_FOR_REVIEW' && aOut !== 'HOLD_FOR_REVIEW') {
+      const bf = orig.restocking_fee_pct ?? (bOut === 'APPROVE_EXCEPTION_RETURN' ? 0 : 15);
+      const af = rep.after.restocking_fee_pct ?? (aOut === 'APPROVE_EXCEPTION_RETURN' ? 0 : 15);
+      return `Restocking fee changed from <span class="em-amber">${esc(bf)}% to ${esc(af)}%</span>`;
+    }
+    if (aOut === 'HOLD_FOR_REVIEW') {
+      return `Decision changed — <span class="em-amber">held for human review</span>`;
+    }
+    if (bOut === 'HOLD_FOR_REVIEW' && aOut === 'APPROVE_EXCEPTION_RETURN') {
+      return `Resolved from review to <span class="em-sage">${esc(rep.after.restocking_fee_pct ?? 0)}% waiver</span>`;
+    }
+    return `Outcome changed to <span class="em-amber">${esc(outcomeShortLabel(aOut))}</span>`;
+  }
+  if (!rep) {
+    if (orig.outcome === 'APPROVE_EXCEPTION_RETURN') {
+      return `<span class="em-sage">${esc(orig.restocking_fee_pct ?? 0)}% exception waiver</span> — awaiting policy replay`;
+    }
+    if (orig.outcome === 'HOLD_FOR_REVIEW') {
+      return `<span class="em-rust">Held for human review</span> — awaiting policy replay`;
+    }
+    return `${esc(orig.restocking_fee_pct ?? 15)}% standard restocking fee — awaiting policy replay`;
+  }
+  const cur = rep.after;
+  if (cur.outcome === 'APPROVE_EXCEPTION_RETURN') {
+    return `<span class="em-sage">${esc(cur.restocking_fee_pct ?? 0)}% exception waiver</span> remains covered`;
+  }
+  if (cur.outcome === 'HOLD_FOR_REVIEW') {
+    return `<span class="em-rust">Held for human review</span> — waiver blocked`;
+  }
+  return `${esc(cur.restocking_fee_pct ?? 15)}% standard restocking fee applies`;
 }
 
 function switchTab(name) {
@@ -1660,36 +1770,64 @@ function updateStepper() {
   const activeLearn = learnings.filter(m => m.is_latest_approved);
 
   const p1 = document.getElementById('step-pill-1');
-  const s1 = document.getElementById('step-status-1');
-  if (activeBul) {
-    p1.className = 'step-pill done-step';
-    s1.textContent = `Active: ${activeBul.bulletin_id} v${activeBul.version}` + (supersededBul ? ` (v${supersededBul.version} superseded)` : '');
-  } else {
-    p1.className = 'step-pill active-step';
-    s1.textContent = 'No bulletin indexed yet — upload v1 below';
-  }
-
   const p2 = document.getElementById('step-pill-2');
-  const s2 = document.getElementById('step-status-2');
-  if (LAST_PREVIEW_STATE === 'verified') {
-    p2.className = 'step-pill done-step';
-    s2.textContent = 'Supporting clause verified against bound KB doc & SHA-256';
-  } else if (LAST_PREVIEW_STATE === 'rejected') {
-    p2.className = 'step-pill active-step';
-    s2.textContent = 'Last preview rejected — check bulletin ID/version or clause';
+  const p3 = document.getElementById('step-pill-3');
+  const st1 = document.getElementById('step-state-1');
+  const st2 = document.getElementById('step-state-2');
+  const st3 = document.getElementById('step-state-3');
+  const d1 = document.getElementById('step-status-1');
+  const d2 = document.getElementById('step-status-2');
+  const d3 = document.getElementById('step-status-3');
+  const nextTxt = document.getElementById('next-action-text');
+
+  if (activeBul) {
+    p1.className = 'step-item done';
+    st1.textContent = 'Complete';
+    d1.textContent = `${activeBul.bulletin_id} v${activeBul.version} active` + (supersededBul ? ` (v${supersededBul.version} superseded)` : '');
   } else {
-    p2.className = activeBul ? 'step-pill active-step' : 'step-pill';
-    s2.textContent = 'Query Meko KB to preview verbatim supporting clause';
+    p1.className = 'step-item current';
+    st1.textContent = 'Current';
+    d1.textContent = 'No supplier bulletin indexed yet';
   }
 
-  const p3 = document.getElementById('step-pill-3');
-  const s3 = document.getElementById('step-status-3');
-  if (activeLearn.length) {
-    p3.className = 'step-pill done-step';
-    s3.textContent = `${activeLearn.length} active promoted learning${activeLearn.length === 1 ? '' : 's'} in Collective Memory`;
+  if (LAST_PREVIEW_STATE === 'verified') {
+    p2.className = 'step-item done';
+    st2.textContent = 'Verified';
+    d2.textContent = 'Clause matched bound KB doc & SHA-256';
+  } else if (activeBul) {
+    p2.className = 'step-item current';
+    st2.textContent = LAST_PREVIEW_STATE === 'rejected' ? 'Rejected' : 'Current';
+    d2.textContent = LAST_PREVIEW_STATE === 'rejected'
+      ? 'Previous reference rejected — check bulletin ID/version'
+      : 'Preview supporting clause from Meko KB before approving';
   } else {
-    p3.className = LAST_PREVIEW_STATE === 'verified' ? 'step-pill active-step' : 'step-pill';
-    s3.textContent = 'Approve and promote scoped mapping after clause verification';
+    p2.className = 'step-item';
+    st2.textContent = 'Waiting';
+    d2.textContent = 'Requires an active indexed bulletin first';
+  }
+
+  if (activeLearn.length) {
+    p3.className = 'step-item done';
+    st3.textContent = 'Promoted';
+    d3.textContent = `${activeLearn.length} active learning${activeLearn.length === 1 ? '' : 's'} in Collective Memory`;
+  } else if (LAST_PREVIEW_STATE === 'verified') {
+    p3.className = 'step-item current';
+    st3.textContent = 'Current';
+    d3.textContent = 'Ready to approve & promote scoped mapping';
+  } else {
+    p3.className = 'step-item';
+    st3.textContent = 'Waiting';
+    d3.textContent = 'Approve after verifying supporting clause';
+  }
+
+  if (!activeBul) {
+    nextTxt.textContent = 'Index Supplier Bulletin v1 in Step 01 to establish verified source evidence in Meko KB.';
+  } else if (LAST_PREVIEW_STATE !== 'verified' && !activeLearn.length) {
+    nextTxt.textContent = `Click "Preview Supporting Clause in Meko KB" in Step 02 to verify ${activeBul.bulletin_id} v${activeBul.version}.`;
+  } else if (!activeLearn.length) {
+    nextTxt.textContent = 'Clause verified — click "Approve & Publish Learning to Meko" in Step 03 to promote it across sessions.';
+  } else {
+    nextTxt.textContent = `Learning active (${activeLearn[0].mapping_id} v${activeLearn[0].revision}). Submit a held-out paraphrase in New Return, or index v2 to test supersession.`;
   }
 }
 
@@ -1704,21 +1842,21 @@ async function loadSnapshot() {
     SNAPSHOT = data;
     const st = data.meko_status || {};
     const store = st.storage || {};
-    pill.className = 'pill live';
-    pill.textContent = `● Meko ${data.meko_server?.version || ''} · PID ${st.pid || '?'} · ${(store.used_bytes || 0).toLocaleString()} B persisted`;
+    pill.className = 'runtime-item live';
+    pill.textContent = `● Meko ${data.meko_server?.version || ''} · PID ${st.pid || '?'} · ${(store.used_bytes || 0).toLocaleString()} B`;
     document.getElementById('dp-pill').textContent = `datapack: ${data.datapack_name} (${(data.datapack_id || '').slice(0, 8)})`;
     const ybPill = document.getElementById('yb-pill');
     if (data.yugabyte_index && data.yugabyte_index.enabled) {
-      ybPill.className = 'pill live';
+      ybPill.className = 'runtime-item live';
       ybPill.textContent = `● YugabyteDB YSQL :${data.yugabyte_index.port} · ${data.yugabyte_index.decisions_indexed} indexed · ${data.yugabyte_index.ops_followup_open} follow-up`;
       rlbl.textContent = 'Meko · YSQL';
     } else {
-      ybPill.className = 'pill hidden';
+      ybPill.className = 'runtime-item hidden';
       rlbl.textContent = 'Meko Live';
     }
     rdot.className = 'dot live';
 
-    renderKpis();
+    renderCounts();
     renderDecisions();
     renderRevisions();
     renderBulletins();
@@ -1735,7 +1873,7 @@ async function loadSnapshot() {
       loadLatestReport(data.audit_reports[0].artifact_sha256);
     }
   } catch (e) {
-    pill.className = 'pill err';
+    pill.className = 'runtime-item err';
     pill.textContent = `✕ Meko Dependency Failed (Fail-Closed)`;
     rdot.className = 'dot err';
     rlbl.textContent = 'Disconnected';
@@ -1743,39 +1881,17 @@ async function loadSnapshot() {
   }
 }
 
-function renderKpis() {
+function renderCounts() {
   const decisions = SNAPSHOT.decisions || [];
   const replays = SNAPSHOT.latest_replay_by_decision || {};
-  const recs = SNAPSHOT.reconciliation_by_decision || {};
-
-  const awaiting = decisions.filter(d => !replays[d.decision_id]).length;
-  const impacted = decisions.filter(d => replays[d.decision_id]?.delta_status === 'IMPACTED_OUTCOME_CHANGED').length;
-  const stale = decisions.filter(d => !!d.stale_evidence).length;
-  const holds = decisions.filter(d => d.outcome === 'HOLD_FOR_REVIEW').length;
-  const approved = decisions.filter(d => d.outcome === 'APPROVE_EXCEPTION_RETURN').length;
-  const standard = decisions.filter(d => d.outcome === 'STANDARD_POLICY_RETURN').length;
-  const openFollowup = SNAPSHOT.yugabyte_index?.enabled
-    ? SNAPSHOT.yugabyte_index.ops_followup_open
-    : decisions.filter(d => replays[d.decision_id]?.impacted && recs[d.decision_id]?.reconciliation_state !== 'RECONCILED_BY_OPS').length;
-
   const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = String(n); };
   setCnt('cnt-ALL', decisions.length);
-  setCnt('cnt-IMPACTED', impacted);
-  setCnt('cnt-HOLD_FOR_REVIEW', holds);
-  setCnt('cnt-AWAITING_REPLAY', awaiting);
-  setCnt('cnt-STALE', stale);
-  setCnt('cnt-APPROVE_EXCEPTION_RETURN', approved);
-  setCnt('cnt-STANDARD_POLICY_RETURN', standard);
-
-  const items = [
-    `<span class="summary-stat"><strong>${decisions.length}</strong> returns</span>`,
-    `<span class="summary-stat ${openFollowup > 0 ? 'coral' : 'green'}"><strong>${openFollowup}</strong> open follow-up</span>`,
-    `<span class="summary-stat ${holds > 0 ? 'amber' : ''}"><strong>${holds}</strong> review holds</span>`,
-  ];
-  if (awaiting > 0) {
-    items.push(`<span class="summary-stat amber"><strong>${awaiting}</strong> awaiting replay</span>`);
-  }
-  document.getElementById('kpi-strip').innerHTML = items.join('');
+  setCnt('cnt-IMPACTED', decisions.filter(d => replays[d.decision_id]?.delta_status === 'IMPACTED_OUTCOME_CHANGED').length);
+  setCnt('cnt-HOLD_FOR_REVIEW', decisions.filter(d => d.outcome === 'HOLD_FOR_REVIEW').length);
+  setCnt('cnt-AWAITING_REPLAY', decisions.filter(d => !replays[d.decision_id]).length);
+  setCnt('cnt-STALE', decisions.filter(d => !!d.stale_evidence).length);
+  setCnt('cnt-APPROVE_EXCEPTION_RETURN', decisions.filter(d => d.outcome === 'APPROVE_EXCEPTION_RETURN').length);
+  setCnt('cnt-STANDARD_POLICY_RETURN', decisions.filter(d => d.outcome === 'STANDARD_POLICY_RETURN').length);
 }
 
 function renderDecisions() {
@@ -1794,7 +1910,7 @@ function renderDecisions() {
   document.getElementById('decision-count').textContent = `${rows.length} shown`;
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td style="padding:20px 16px" class="muted">No returns match the active filter.</td></tr>`;
+    tbody.innerHTML = `<tr><td style="padding:18px 8px" class="muted">No cases match this filter.</td></tr>`;
     return;
   }
 
@@ -1804,40 +1920,39 @@ function renderDecisions() {
     const rec = recs[d.decision_id] || null;
     const sel = SELECTED_DECISION === d.decision_id;
 
-    // Concise fee / outcome indicator
-    const beforeFee = feeLabelShort(d.outcome, d.restocking_fee_pct);
-    let feeHtml = '';
-    if (rep && rep.impacted) {
-      const afterFee = feeLabelShort(rep.after.outcome, rep.after.restocking_fee_pct);
-      feeHtml = `<span class="fee-chip changed">${esc(beforeFee)} → ${esc(afterFee)}</span>`;
-    } else {
-      const cls = d.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'waived' : (d.outcome === 'HOLD_FOR_REVIEW' ? 'hold' : 'standard');
-      const txt = d.outcome === 'HOLD_FOR_REVIEW' ? 'Hold' : `${beforeFee} fee`;
-      feeHtml = `<span class="fee-chip ${cls}">${esc(txt)}</span>`;
-    }
-
-    // Concise follow-up / replay state badge
-    let statusHtml = '';
+    const bf = feeFigure(d.outcome, d.restocking_fee_pct);
+    let outcomeStr = bf;
+    let outcomeCls = 'standard';
     if (!rep) {
-      statusHtml = `<span class="badge b-amber">Awaiting replay</span>`;
-    } else if (rec && rec.reconciliation_state === 'RECONCILED_BY_OPS') {
-      statusHtml = `<span class="badge b-green">✓ Reconciled</span>`;
+      outcomeStr = d.outcome === 'HOLD_FOR_REVIEW' ? 'Hold' : bf;
+      outcomeCls = d.outcome === 'HOLD_FOR_REVIEW' ? 'hold' : (d.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'waived' : 'standard');
     } else if (rep.impacted) {
-      statusHtml = `<span class="badge b-coral">Follow-up</span>`;
-    } else if (rep.after?.outcome === 'HOLD_FOR_REVIEW') {
-      statusHtml = `<span class="badge b-amber">Review</span>`;
+      const af = feeFigure(rep.after.outcome, rep.after.restocking_fee_pct);
+      outcomeStr = `${bf} → ${af}`;
+      outcomeCls = 'changed';
+    } else if (rep.after.outcome === 'APPROVE_EXCEPTION_RETURN') {
+      outcomeStr = bf;
+      outcomeCls = 'waived';
+    } else if (rep.after.outcome === 'HOLD_FOR_REVIEW') {
+      outcomeStr = 'Hold';
+      outcomeCls = 'hold';
     }
 
-    const flags = [];
-    if (d.stale_evidence) flags.push(`<span class="flag-text coral">Superseded rule</span>`);
-    if (d.learning_resolution?.applied_evidence_bulletin_id) {
-      flags.push(`<span class="flag-text green">Bulletin ${esc(d.learning_resolution.applied_evidence_bulletin_id)} v${esc(d.learning_resolution.applied_evidence_bulletin_version)}</span>`);
-    } else if (d.applied_exception) {
-      flags.push(`<span class="flag-text mono">${esc(d.applied_exception.exception_id)} v${esc(d.applied_exception.revision)}</span>`);
+    let noteHtml = '';
+    if (!rep) {
+      noteHtml = `<span class="row-note">Awaiting replay</span>`;
+    } else if (rec && rec.reconciliation_state === 'RECONCILED_BY_OPS') {
+      noteHtml = `<span class="row-note sage">Reconciled</span>`;
+    } else if (rep.impacted) {
+      noteHtml = `<span class="row-note amber">Follow-up open</span>`;
+    } else if (d.learning_resolution?.applied_evidence_bulletin_id) {
+      noteHtml = `<span class="row-note sage">Verified bulletin</span>`;
+    } else if (d.stale_evidence) {
+      noteHtml = `<span class="row-note">v1 superseded</span>`;
     }
 
     const supplierLabel = req.supplier_name || req.supplier_id || 'Unresolved supplier';
-    const skuLot = `${req.sku || 'UNRESOLVED_SKU'} · ${req.lot_code || 'MISSING LOT'}`;
+    const skuLot = `${req.sku || 'UNRESOLVED'} · ${req.lot_code || 'NO LOT'}`;
 
     return `
       <tr class="return-row ${sel ? 'selected' : ''}" tabindex="0" role="button" aria-selected="${sel ? 'true' : 'false'}" data-decision-id="${esc(d.decision_id)}">
@@ -1845,103 +1960,18 @@ function renderDecisions() {
           <div class="return-row-inner">
             <div class="row-top">
               <span class="row-id">${esc(d.decision_id)}</span>
-              <span class="row-badges">${feeHtml}${statusHtml}</span>
+              <span class="row-outcome ${outcomeCls}">${esc(outcomeStr)}</span>
             </div>
-            <div class="row-sub">
+            <div class="row-meta">
               <span>${esc(supplierLabel)}</span>
+              ${noteHtml}
             </div>
-            <div class="row-meta">${esc(skuLot)}</div>
-            ${flags.length ? `<div class="row-flags">${flags.join(' · ')}</div>` : ''}
+            <div class="row-sku">${esc(skuLot)}</div>
           </div>
         </td>
       </tr>
     `;
   }).join('');
-}
-
-function renderRevisions() {
-  const tbody = document.getElementById('revisions-tbody');
-  const rows = SNAPSHOT.revisions || [];
-  if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="muted">No exception revisions recorded yet.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(r => {
-    let badge = `<span class="badge b-neutral">${esc(r.approval_status)}</span>`;
-    if (r.approval_status === 'revoked') badge = `<span class="badge b-coral">✕ Revoked</span>`;
-    else if (r.is_superseded) badge = `<span class="badge b-coral">Superseded · Preserved</span>`;
-    else if (r.is_expired) badge = `<span class="badge b-neutral">Expired</span>`;
-    else if (r.is_latest_approved) badge = `<span class="badge b-green">✓ Active Approved</span>`;
-    else if (r.approval_status === 'draft_pending_ops') badge = `<span class="badge b-amber">! Unapproved Draft</span>`;
-    return `
-      <tr>
-        <td class="mono"><strong>${esc(r.exception_id)} v${esc(r.revision)}</strong><div class="muted" style="font-size:11px">${r.supersedes_revision ? 'supersedes v' + esc(r.supersedes_revision) : 'initial revision'}</div></td>
-        <td>${badge}<div class="muted" style="font-size:11.5px;margin-top:4px">${r.promoted ? 'Promoted in Meko' : 'Not promoted'}</div></td>
-        <td><div class="mono">${esc(r.supplier_id)} / ${esc(r.sku)}</div><div class="muted" style="font-size:11.5px">${esc(r.supplier_name)}</div></td>
-        <td class="mono">${esc((r.lot_scope || []).join(', ') || '—')}</td>
-        <td><div>${esc(r.approved_by || 'Pending sign-off')}</div><div class="muted mono" style="font-size:11px">${esc(r.bulletin_ref)} · until ${esc((r.effective_until || '').slice(0, 10))}</div></td>
-        <td class="mono muted" style="font-size:11px"><div>sha: ${esc((r.artifact_sha256 || '').slice(0, 14))}…</div><div>mem: ${esc((r.memory_id || '').slice(0, 14))}…</div></td>
-      </tr>
-    `;
-  }).join('');
-}
-
-function renderBulletins() {
-  const tbody = document.getElementById('bulletins-tbody');
-  if (!tbody) return;
-  const rows = SNAPSHOT.bulletins || [];
-  if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="muted">No supplier bulletins indexed in Meko KB yet. Use Step 1 above to index v1.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(b => {
-    let badge = `<span class="badge b-neutral">Indexed</span>`;
-    if (b.is_superseded) badge = `<span class="badge b-coral">Superseded</span>`;
-    else if (b.is_expired) badge = `<span class="badge b-neutral">Expired</span>`;
-    else if (b.is_future) badge = `<span class="badge b-amber">Future Effective</span>`;
-    else if (b.is_latest_governing) badge = `<span class="badge b-green">✓ Active Governing</span>`;
-    return `
-      <tr>
-        <td class="mono"><strong>${esc(b.bulletin_id)} v${esc(b.version)}</strong><div class="muted" style="font-family:var(--sans);font-size:11.5px">${esc(b.title)}</div></td>
-        <td>${badge}</td>
-        <td class="mono">${esc(b.supplier_id)} / ${esc(b.sku)}</td>
-        <td class="mono muted" style="font-size:11px">${esc((b.document_id || '').slice(0, 18))}…</td>
-        <td class="mono muted" style="font-size:11px">${esc((b.artifact_sha256 || '').slice(0, 16))}…</td>
-      </tr>
-    `;
-  }).join('');
-}
-
-function renderLearnings() {
-  const tbody = document.getElementById('learnings-tbody');
-  if (!tbody) return;
-  const rows = SNAPSHOT.alias_mappings || [];
-  if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="muted">No governed intake alias learnings published yet. Preview a clause in Step 2 before approving.</td></tr>';
-    return;
-  }
-  tbody.innerHTML = rows.map(m => {
-    let badge = `<span class="badge b-neutral">${esc(m.approval_status)}</span>`;
-    if (m.approval_status === 'revoked') badge = `<span class="badge b-coral">✕ Revoked</span>`;
-    else if (m.is_superseded) badge = `<span class="badge b-coral">Superseded</span>`;
-    else if (m.is_expired) badge = `<span class="badge b-neutral">Expired</span>`;
-    else if (m.is_latest_approved) badge = `<span class="badge b-green">✓ Active Promoted Learning</span>`;
-    else if (m.approval_status === 'draft_pending_ops') badge = `<span class="badge b-amber">! Draft (Unpromoted)</span>`;
-    return `
-      <tr>
-        <td class="mono"><strong>${esc(m.mapping_id)} v${esc(m.revision)}</strong></td>
-        <td>${badge}<div class="muted" style="font-size:11.5px;margin-top:4px">${m.promoted ? 'In Meko Collective Memory' : 'Not promoted'}</div></td>
-        <td><div>"${esc(m.source_phrase)}"</div><div class="muted mono" style="font-size:11px">Warehouses: ${esc((m.warehouse_scope || []).join(', '))}</div></td>
-        <td class="mono">${esc(m.canonical_supplier_id)} / ${esc(m.canonical_sku)}</td>
-        <td><div class="mono">${esc(m.supplier_evidence_ref)}</div><div class="muted" style="font-size:11.5px">Approved by ${esc(m.approved_by || 'Pending')}</div></td>
-        <td class="mono muted" style="font-size:11px">${esc((m.artifact_sha256 || '').slice(0, 16))}…</td>
-      </tr>
-    `;
-  }).join('');
-}
-
-function findRevisionMeta(exceptionId, revisionNum) {
-  return (SNAPSHOT?.revisions || []).find(r => r.exception_id === exceptionId && Number(r.revision) === Number(revisionNum)) || null;
 }
 
 function syncSelectedRow() {
@@ -1957,19 +1987,195 @@ function syncSelectedRow() {
   });
 }
 
+function findRevisionMeta(exceptionId, revisionNum) {
+  return (SNAPSHOT?.revisions || []).find(r => r.exception_id === exceptionId && Number(r.revision) === Number(revisionNum)) || null;
+}
+
+function findLatestRevisionFor(exceptionId) {
+  const matches = (SNAPSHOT?.revisions || []).filter(r => r.exception_id === exceptionId);
+  return matches.find(r => r.is_latest_approved) || matches[matches.length - 1] || null;
+}
+
+function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
+  const repLres = rep?.after?.learning_resolution || null;
+  const activeLres = (repLres && repLres.mode && repLres.mode !== 'already_canonical') ? repLres : lres;
+  const hasLearning = Boolean(activeLres && activeLres.mode && activeLres.mode !== 'already_canonical');
+  const techBtn = `<button type="button" class="doc-tech-btn" id="btn-toggle-tech" aria-expanded="false" aria-controls="tech-drawer">Technical details ▾</button>`;
+
+  // 1. Bulletin-backed learning evidence (verified, superseded during replay/eval, or unresolved)
+  if (hasLearning) {
+    const origBulId = lres?.applied_evidence_bulletin_id || repLres?.applied_evidence_bulletin_id;
+    const origBulVer = lres?.applied_evidence_bulletin_version || repLres?.applied_evidence_bulletin_version;
+    const origClause = lres?.applied_evidence_clause_excerpt || repLres?.applied_evidence_clause_excerpt;
+    const liveBul = origBulId
+      ? (SNAPSHOT?.bulletins || []).find(b => b.bulletin_id === origBulId && Number(b.version) === Number(origBulVer))
+      : null;
+    const repReason = rep?.after?.reason_code || '';
+    const replayFailedClause = Boolean(
+      rep && (
+        repReason.includes('bulletin') ||
+        repReason.includes('learning') ||
+        repReason.includes('alias') ||
+        (lres?.resolved && rep.after?.outcome === 'HOLD_FOR_REVIEW')
+      )
+    );
+    const isSuperseded = Boolean(
+      activeLres.reason_code === 'backing_bulletin_superseded' ||
+      repReason === 'backing_bulletin_superseded' ||
+      liveBul?.is_superseded
+    );
+    const isVerified = Boolean(activeLres.resolved && origBulId && !isSuperseded && !replayFailedClause);
+
+    if (origBulId && origClause) {
+      const docCls = isVerified ? '' : (isSuperseded ? 'superseded' : 'unavailable');
+      const stampCls = isVerified ? 'verified' : (isSuperseded ? 'superseded' : 'unavailable');
+      const stampLabel = isVerified ? 'Verified' : (isSuperseded ? 'Superseded' : 'Unavailable');
+      const highlighted = highlightPassage(origClause, [
+        req.sku || lres?.resolved_sku || activeLres.resolved_sku,
+        'NorthBay 4402 nitrile lip bearing',
+        activeLres.raw_phrase,
+      ]);
+      let validationNote = '';
+      if (replayFailedClause || isSuperseded) {
+        const failReason = (replayFailedClause ? rep?.after?.summary : null)
+          || activeLres.summary
+          || 'Backing bulletin was superseded by a newer version.';
+        validationNote = `<div class="doc-validation-note">Replay could not validate this clause under current policy: ${esc(failReason)}</div>`;
+      }
+      return `
+        <section class="evidence-doc ${docCls}" aria-label="Supplier bulletin evidence">
+          <div class="doc-header">
+            <div class="doc-source-group">
+              <span class="doc-kind">Supplier Bulletin Clause</span>
+              <span class="doc-ref">${esc(origBulId)} v${esc(origBulVer)}</span>
+            </div>
+            <span class="doc-stamp ${stampCls}">${esc(stampLabel)}</span>
+          </div>
+          <p class="doc-passage">"${highlighted}"</p>
+          ${validationNote}
+          <div class="doc-footer">
+            <div class="doc-footer-meta">
+              <span>Reviewer <strong>${esc(lres?.applied_approved_by || activeLres.applied_approved_by || 'ops')}</strong></span>
+              <span>Mapping <strong class="mono">${esc(lres?.applied_mapping_id || activeLres.applied_mapping_id || '—')} v${esc(lres?.applied_mapping_revision || activeLres.applied_mapping_revision || '')}</strong></span>
+            </div>
+            ${techBtn}
+          </div>
+        </section>
+      `;
+    }
+
+    // Unresolved messy intake — evidence unavailable / unvalidated
+    return `
+      <section class="evidence-doc unavailable" aria-label="Supplier evidence unavailable">
+        <div class="doc-header">
+          <div class="doc-source-group">
+            <span class="doc-kind">Supplier Evidence</span>
+            <span class="doc-ref">No verified bulletin clause</span>
+          </div>
+          <span class="doc-stamp unavailable">Unavailable</span>
+        </div>
+        <p class="doc-passage">${esc(activeLres.summary || 'No active verified supplier bulletin supports mapping this raw warehouse note.')}</p>
+        <div class="doc-validation-note">Reason: ${esc(activeLres.reason_code || 'missing_verified_bulletin_evidence')} — index a supplier bulletin and approve a scoped learning before resolving.</div>
+        <div class="doc-footer">
+          <div class="doc-footer-meta">
+            <span>Raw dock note <strong>"${esc(activeLres.raw_phrase || req.raw_intake_text || '')}"</strong></span>
+          </div>
+          ${techBtn}
+        </div>
+      </section>
+    `;
+  }
+
+  // 2. Supplier exception revision applied (historical or current)
+  const ex = orig.applied_exception || rep?.after?.applied_exception || null;
+  if (ex) {
+    const revMeta = findRevisionMeta(ex.exception_id, ex.revision);
+    const latestMeta = findLatestRevisionFor(ex.exception_id);
+    const passageRaw = revMeta?.reason || ex.reason || orig.summary || 'Approved supplier exception bulletin on record.';
+    const highlighted = highlightPassage(passageRaw, [
+      'lots A, B, and C',
+      'LOT-2026-Q4-A',
+      'LOT-2026-Q4-B',
+      'LOT-2026-Q4-C',
+      req.sku,
+      'seal elastomer cure defect',
+    ]);
+    const docCls = isStale ? 'superseded' : '';
+    const stampCls = isStale ? 'superseded' : 'verified';
+    const stampLabel = isStale ? 'Superseded' : 'Verified';
+    let validationNote = '';
+    if (isStale) {
+      const nextVer = latestMeta && Number(latestMeta.revision) !== Number(ex.revision)
+        ? `${latestMeta.exception_id} v${latestMeta.revision} (scope: ${(latestMeta.lot_scope || []).join(', ') || 'none'})`
+        : 'a newer revision';
+      validationNote = `<div class="doc-validation-note">Historical ${esc(ex.exception_id)} v${esc(ex.revision)} is preserved for audit, but superseded by ${esc(nextVer)}.</div>`;
+    }
+    const sourceRef = `${ex.exception_id} v${ex.revision}` + (revMeta?.bulletin_ref || ex.bulletin_ref ? ` · ${revMeta?.bulletin_ref || ex.bulletin_ref}` : '');
+    return `
+      <section class="evidence-doc ${docCls}" aria-label="Supplier exception record">
+        <div class="doc-header">
+          <div class="doc-source-group">
+            <span class="doc-kind">Supplier Exception Bulletin</span>
+            <span class="doc-ref">${esc(sourceRef)}</span>
+          </div>
+          <span class="doc-stamp ${stampCls}">${esc(stampLabel)}</span>
+        </div>
+        <p class="doc-passage">"${highlighted}"</p>
+        ${validationNote}
+        <div class="doc-footer">
+          <div class="doc-footer-meta">
+            <span>Reviewer <strong>${esc(revMeta?.approved_by || ex.approved_by || 'Recorded approver')}</strong></span>
+            <span>Covered lots <strong class="mono">${esc((revMeta?.lot_scope || ex.lot_scope || []).join(', ') || '—')}</strong></span>
+          </div>
+          ${techBtn}
+        </div>
+      </section>
+    `;
+  }
+
+  // 3. No governing exception or bulletin (near-match, unrelated supplier, missing/ambiguous lot, draft, expired)
+  const activeState = rep ? rep.after : orig;
+  const cands = activeState.candidates_evaluated || [];
+  const topCand = cands[0] || null;
+  const whyText = activeState.summary || orig.summary || 'No approved supplier exception covers this return.';
+  const candNote = topCand
+    ? `Closest candidate ${topCand.exception_id} v${topCand.revision} rejected (${REJECTION_LABELS[topCand.rejection_code] || topCand.rejection_code}): ${topCand.rejection_detail}`
+    : `Fail-closed check: ${activeState.reason_code || orig.reason_code || 'no_matching_exception'}.`;
+  return `
+    <section class="evidence-doc unavailable" aria-label="Supplier evidence unavailable">
+      <div class="doc-header">
+        <div class="doc-source-group">
+          <span class="doc-kind">Supplier Evidence</span>
+          <span class="doc-ref">No approved governing clause</span>
+        </div>
+        <span class="doc-stamp unavailable">Unavailable</span>
+      </div>
+      <p class="doc-passage">${esc(whyText)}</p>
+      <div class="doc-validation-note">${esc(candNote)}</div>
+      <div class="doc-footer">
+        <div class="doc-footer-meta">
+          <span>Disposition <strong>${esc(outcomeShortLabel(activeState.outcome))}</strong></span>
+          <span>Meko artifacts <strong class="mono">${esc((data.verified_artifacts || []).length)} verified</strong></span>
+        </div>
+        ${techBtn}
+      </div>
+    </section>
+  `;
+}
+
 async function inspectDecision(did) {
   SELECTED_DECISION = did;
   syncSelectedRow();
   document.getElementById('inspector-title').textContent = did;
   const vpill = document.getElementById('inspector-verify');
-  vpill.className = 'pill';
-  vpill.textContent = 'Verifying SHA-256 artifacts…';
+  vpill.className = 'verify-indicator';
+  vpill.textContent = 'Verifying SHA-256…';
   try {
     const res = await fetch('/api/decision/' + encodeURIComponent(did));
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Audit lookup failed');
 
-    vpill.className = data.all_sha256_verified ? 'pill live' : 'pill err';
+    vpill.className = data.all_sha256_verified ? 'verify-indicator ok' : 'verify-indicator err';
     vpill.textContent = data.all_sha256_verified
       ? `✓ ${data.verified_artifacts.length} Meko SHA-256 Artifacts Verified`
       : '✕ Integrity Mismatch';
@@ -1990,254 +2196,124 @@ async function inspectDecision(did) {
     const req = orig.request || {};
     const lres = orig.learning_resolution || null;
 
-    // Lead outcome uses current policy if replayed, otherwise original decision
-    const activeState = rep ? rep.after : orig;
-    const activeMeta = outcomeMeta(activeState.outcome, activeState.restocking_fee_pct);
-    const headline = activeState.outcome === 'HOLD_FOR_REVIEW'
-      ? activeMeta.title
-      : `${activeMeta.title} · ${activeMeta.feeText}`;
+    // Inline eyebrow context
+    const ctxParts = [
+      esc(req.supplier_name || req.supplier_id || 'Unresolved supplier'),
+      `<span class="mono">${esc(req.sku || 'UNRESOLVED_SKU')}</span>`,
+      `<span class="mono">${esc(req.lot_code || 'MISSING LOT')}</span>`,
+      `<span class="mono">Qty ${esc(req.quantity ?? '—')}</span>`,
+    ];
+    document.getElementById('inspector-context-inline').innerHTML = ctxParts.join(' <span class="sep">·</span> ');
 
-    const leadReason = compactReason(
-      rep
-        ? (rep.impacted ? rep.after.summary : rep.after.summary || orig.summary)
-        : orig.summary
-    );
+    // Lead outcome headline
+    const headlineHtml = buildLeadHeadline(orig, rep);
 
-    let replayPillHtml = rep ? deltaBadge(rep.delta_status) : `<span class="badge b-amber"><span aria-hidden="true">◔</span>Awaiting replay</span>`;
-    if (recState && recState.reconciliation_state === 'RECONCILED_BY_OPS') {
-      replayPillHtml += ` <span class="badge b-green"><span aria-hidden="true">✓</span>Reconciled by Ops</span>`;
-    }
-
-    // 1. HERO OUTCOME + ONE-LINE REASON
-    let html = `
-      <div class="inspector-hero">
-        <div class="outcome-row">
-          <h3 class="outcome-headline">${esc(headline)}</h3>
-          ${replayPillHtml}
-        </div>
-        <p class="one-line-reason">${esc(leadReason)}</p>
-        <div class="context-bar">
-          <span><strong>${esc(req.supplier_name || req.supplier_id || 'Unresolved Supplier')}</strong></span>
-          <span class="mono">${esc(req.sku || 'UNRESOLVED_SKU')}</span>
-          <span class="mono">Lot: ${esc(req.lot_code || 'MISSING')}</span>
-          <span class="mono">Qty ${esc(req.quantity ?? '—')}</span>
-          <span class="mono">${esc(req.warehouse_code || '—')}</span>
-        </div>
-        ${req.raw_intake_text ? `<div class="raw-quote"><span class="muted">Raw dock note:</span> "${esc(req.raw_intake_text)}"</div>` : ''}
-      </div>
-    `;
-
-    // 2. SIDE-BY-SIDE COMPARISON: ORIGINAL DECISION vs UNDER CURRENT POLICY
-    const origFeeStr = feeLabelShort(orig.outcome, orig.restocking_fee_pct);
-    const origRuleStr = orig.applied_exception
+    // Original decision column
+    const origFig = feeFigure(orig.outcome, orig.restocking_fee_pct);
+    const origFigCls = orig.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : (orig.outcome === 'HOLD_FOR_REVIEW' ? 'rust' : '');
+    const origRule = orig.applied_exception
       ? `${orig.applied_exception.exception_id} v${orig.applied_exception.revision}`
-      : 'Base policy (no waiver)';
+      : 'Base policy';
 
-    let feeBannerHtml = '';
-    if (rep && rep.impacted) {
-      const afterFeeStr = feeLabelShort(rep.after.outcome, rep.after.restocking_fee_pct);
-      const deltaPct = rep.restocking_fee_delta_pct || 0;
-      const isIncrease = deltaPct > 0 || (orig.outcome === 'APPROVE_EXCEPTION_RETURN' && rep.after.outcome !== 'APPROVE_EXCEPTION_RETURN');
-      const bannerTone = isIncrease ? 'coral' : (rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'green' : 'amber');
-      const sign = deltaPct > 0 ? '+' : '';
-      const deltaText = orig.outcome !== 'HOLD_FOR_REVIEW' && rep.after.outcome !== 'HOLD_FOR_REVIEW'
-        ? `${origFeeStr} → ${afterFeeStr} (${sign}${deltaPct}% fee change)`
-        : `${origFeeStr} → ${afterFeeStr} (outcome changed)`;
-      feeBannerHtml = `
-        <div class="fee-delta-banner ${bannerTone}">
-          <span class="fee-delta-metric">${esc(deltaText)}</span>
-          <span class="muted" style="font-size:12px">Original claim preserved · follow-up flagged</span>
-        </div>
-      `;
-    }
+    // Current policy column & center direction
+    let curFig = 'Pending';
+    let curFigCls = 'muted';
+    let curSub = 'Awaiting replay';
+    let curProv = 'Not yet evaluated under current policy';
+    let dirCls = '';
+    let dirLabelCls = 'action';
+    let dirText = 'Awaiting replay';
+    let dirExtra = `<button type="button" class="link-btn sm" data-replay-single-did="${esc(did)}">Replay case</button>`;
 
-    let currentCardHtml = '';
     if (rep) {
-      const afterFeeStr = feeLabelShort(rep.after.outcome, rep.after.restocking_fee_pct);
-      const afterTone = rep.impacted
-        ? (rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'green' : 'coral')
-        : (rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'green' : (rep.after.outcome === 'HOLD_FOR_REVIEW' ? 'amber' : ''));
-      const afterRuleStr = rep.after.applied_exception
+      dirExtra = '';
+      curFig = feeFigure(rep.after.outcome, rep.after.restocking_fee_pct);
+      curSub = outcomeShortLabel(rep.after.outcome);
+      const curRule = rep.after.applied_exception
         ? `${rep.after.applied_exception.exception_id} v${rep.after.applied_exception.revision}`
-        : 'Base policy (no waiver)';
-      const diff = rep.lot_scope_diff;
-      currentCardHtml = `
-        <div class="compare-card ${rep.impacted ? 'changed' : ''}">
-          <div class="compare-card-head">
-            <span class="compare-card-title">Under current policy</span>
-            ${deltaBadge(rep.delta_status)}
-          </div>
-          <div class="fee-big ${afterTone}">${esc(afterFeeStr)}</div>
-          <div class="compare-rule">Rule: <span class="mono">${esc(afterRuleStr)}</span></div>
-          <div class="compare-summary">${esc(compactReason(rep.after.summary, 200))}</div>
-          ${diff && diff.removed_lots?.length ? `<div class="lot-diff-note">v${esc(diff.from_revision)} → v${esc(diff.to_revision)} removed lots: ${esc(diff.removed_lots.join(', '))}</div>` : ''}
-          <div class="muted mono" style="font-size:11px;margin-top:auto">Replayed ${esc(formatShortTs(rep.replayed_at))}</div>
-        </div>
-      `;
-    } else {
-      currentCardHtml = `
-        <div class="compare-card awaiting">
-          <div class="compare-card-head">
-            <span class="compare-card-title">Under current policy</span>
-            <span class="badge b-amber"><span aria-hidden="true">◔</span>Awaiting replay</span>
-          </div>
-          <div class="fee-big amber">Awaiting replay</div>
-          <div class="compare-summary">This return has not been replayed against the latest approved policy and supplier bulletins yet.</div>
-          <div style="margin-top:4px">
-            <button type="button" class="sm" data-replay-single-did="${esc(did)}">Replay this decision</button>
-          </div>
-        </div>
-      `;
+        : 'Base policy';
+      curProv = `${curRule} · ${formatShortTs(rep.replayed_at)}`;
+
+      if (rep.impacted) {
+        const delta = rep.restocking_fee_delta_pct || 0;
+        const sign = delta > 0 ? '+' : '';
+        curFigCls = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : 'amber';
+        dirCls = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : 'amber';
+        dirLabelCls = dirCls;
+        dirText = (orig.outcome !== 'HOLD_FOR_REVIEW' && rep.after.outcome !== 'HOLD_FOR_REVIEW')
+          ? `${sign}${delta}% fee`
+          : 'Outcome changed';
+      } else {
+        curFigCls = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : (rep.after.outcome === 'HOLD_FOR_REVIEW' ? 'rust' : '');
+        dirCls = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : '';
+        dirLabelCls = dirCls;
+        dirText = rep.after.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'Still covered' : (rep.after.outcome === 'HOLD_FOR_REVIEW' ? 'Still held' : 'Unchanged');
+      }
     }
 
-    const origTone = orig.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'green' : (orig.outcome === 'HOLD_FOR_REVIEW' ? 'amber' : '');
-    html += `
-      <div class="compare-wrap">
-        <div class="section-label">Policy Comparison</div>
-        ${feeBannerHtml}
-        <div class="compare-grid">
-          <div class="compare-card">
-            <div class="compare-card-head">
-              <span class="compare-card-title">Original decision</span>
-              ${isStale ? '<span class="badge b-coral">Rule superseded</span>' : '<span class="badge b-neutral">Preserved claim</span>'}
-            </div>
-            <div class="fee-big ${origTone}">${esc(origFeeStr)}</div>
-            <div class="compare-rule">Rule: <span class="mono">${esc(origRuleStr)}</span></div>
-            <div class="compare-summary">${esc(compactReason(orig.summary, 200))}</div>
-            <div class="muted mono" style="font-size:11px;margin-top:auto">Evaluated ${esc(formatShortTs(orig.evaluated_at))}</div>
-          </div>
-          ${currentCardHtml}
-        </div>
-      </div>
-    `;
-
-    // 3. SOURCE BULLETIN CLAUSE, SOURCE VERSION & REVIEWER (Directly below comparison)
-    if (lres && lres.mode && lres.mode !== 'already_canonical') {
-      const hasBulletin = !!lres.applied_evidence_bulletin_id;
-      const isSuperseded = lres.reason_code === 'backing_bulletin_superseded';
-      const cardTone = lres.resolved ? 'verified' : (isSuperseded ? 'superseded' : 'review');
-      const statusBadge = lres.resolved
-        ? `<span class="badge b-green"><span aria-hidden="true">✓</span>Verified Backing Bulletin</span>`
-        : (isSuperseded
-          ? `<span class="badge b-coral"><span aria-hidden="true">✕</span>Backing Bulletin Superseded</span>`
-          : `<span class="badge b-amber"><span aria-hidden="true">!</span>Held — Review Required</span>`);
-      const clauseText = lres.applied_evidence_clause_excerpt || lres.summary || 'No verified supplier bulletin clause matched this warehouse note.';
-      const sourceVersion = hasBulletin
-        ? `${lres.applied_evidence_bulletin_id} v${lres.applied_evidence_bulletin_version}`
-        : (lres.applied_supplier_evidence_ref || 'None verified');
-      const reviewer = lres.applied_approved_by || 'Pending human approval';
-      const mappingStr = lres.applied_mapping_id
-        ? `${lres.applied_mapping_id} v${lres.applied_mapping_revision}`
-        : 'No mapping applied';
-
-      html += `
-        <div class="evidence-card ${cardTone}">
-          <div class="evidence-head">
-            <span class="section-label" style="margin:0">${hasBulletin ? 'Verified Backing Bulletin' : 'Intake Learning Evidence'}</span>
-            ${statusBadge}
-          </div>
-          <blockquote class="evidence-clause">"${esc(clauseText)}"</blockquote>
-          <div class="meta-kv">
-            <div class="kv-item">
-              <span class="kv-k">Source version</span>
-              <span class="kv-v mono">${esc(sourceVersion)}</span>
-            </div>
-            <div class="kv-item">
-              <span class="kv-k">Reviewer</span>
-              <span class="kv-v mono">${esc(reviewer)}</span>
-            </div>
-            <div class="kv-item">
-              <span class="kv-k">Scoped learning</span>
-              <span class="kv-v mono">${esc(mappingStr)}</span>
-            </div>
-          </div>
-        </div>
-      `;
-    } else if (orig.applied_exception || rep?.after?.applied_exception) {
-      const ex = orig.applied_exception || rep.after.applied_exception;
-      const revMeta = findRevisionMeta(ex.exception_id, ex.revision);
-      const curEx = rep?.after?.applied_exception || null;
-      const curMeta = curEx ? findRevisionMeta(curEx.exception_id, curEx.revision) : null;
-      const reasonQuote = revMeta?.reason || ex.reason || orig.summary;
-      const sourceVer = `${ex.exception_id} v${ex.revision}${ex.bulletin_ref ? ' · ' + ex.bulletin_ref : ''}`;
-      const reviewer = revMeta?.approved_by || ex.approved_by || 'Recorded approver';
-      html += `
-        <div class="evidence-card ${isStale ? 'superseded' : 'verified'}">
-          <div class="evidence-head">
-            <span class="section-label" style="margin:0">Supplier Exception Source</span>
-            ${isStale ? '<span class="badge b-coral">Historical v' + esc(ex.revision) + ' superseded</span>' : '<span class="badge b-green">✓ Approved Policy Source</span>'}
-          </div>
-          <blockquote class="evidence-clause">"${esc(reasonQuote)}"</blockquote>
-          <div class="meta-kv">
-            <div class="kv-item">
-              <span class="kv-k">Source version</span>
-              <span class="kv-v mono">${esc(sourceVer)}</span>
-            </div>
-            <div class="kv-item">
-              <span class="kv-k">Reviewer</span>
-              <span class="kv-v mono">${esc(reviewer)}</span>
-            </div>
-            <div class="kv-item">
-              <span class="kv-k">Covered lot scope</span>
-              <span class="kv-v mono">${esc((revMeta?.lot_scope || ex.lot_scope || []).join(', ') || '—')}</span>
-            </div>
-            ${curMeta && curEx.revision !== ex.revision ? `
-              <div class="kv-item">
-                <span class="kv-k">Current active version</span>
-                <span class="kv-v mono">${esc(curEx.exception_id)} v${esc(curEx.revision)} (${esc(curMeta.approved_by || 'ops')})</span>
-              </div>
-            ` : ''}
-          </div>
-        </div>
-      `;
+    const reasonText = (rep ? rep.after.summary : orig.summary) || 'Evaluated against current Meko policy records.';
+    const diff = rep?.lot_scope_diff || null;
+    const subNotes = [];
+    if (diff && diff.removed_lots?.length) {
+      subNotes.push(`<span class="amber-note">v${esc(diff.from_revision)} → v${esc(diff.to_revision)} excluded lots: ${esc(diff.removed_lots.join(', '))}</span>`);
     }
-
-    // 4. FOLLOW-UP RECONCILIATION (YugabyteDB YSQL + Meko Evidence)
+    if (isStale) {
+      subNotes.push(`<span>Original v${esc(orig.applied_exception?.revision || '1')} claim preserved verbatim</span>`);
+    }
     if (recState && recState.reconciliation_state === 'RECONCILED_BY_OPS') {
-      html += `
-        <div class="reconcile-card done" id="reconcile-status-box">
-          <div class="evidence-head" style="margin-bottom:8px">
-            <span class="section-label" style="margin:0">Operator Reconciliation</span>
-            <span class="badge b-green"><span aria-hidden="true">✓</span>Reconciled by Ops</span>
+      subNotes.push(`<span style="color:var(--sage)">Reconciled by ${esc(recState.reconciled_by || 'ops')}</span>`);
+    }
+
+    // Build evidence document
+    const evidenceHtml = buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data);
+
+    // Build reconciliation strip if applicable
+    let reconcileHtml = '';
+    if (recState && recState.reconciliation_state === 'RECONCILED_BY_OPS') {
+      reconcileHtml = `
+        <div class="reconcile-strip" id="reconcile-status-box">
+          <div class="reconcile-head" style="margin-bottom:4px">
+            <span class="reconcile-title">Operator Reconciliation</span>
+            <span class="reconcile-status-ok">✓ Reconciled by Ops</span>
           </div>
-          <div class="text-2" style="font-size:13px">By <span class="mono">${esc(recState.reconciled_by || 'ops')}</span> — ${esc(recState.reconciliation_note || '')}</div>
+          <div class="ink-2" style="font-size:13px"><span class="mono">${esc(recState.reconciled_by || 'ops')}</span> — ${esc(recState.reconciliation_note || '')}</div>
         </div>
       `;
     } else if (recState && recState.reconciliation_state === 'OPS_FOLLOWUP_REQUIRED') {
-      html += `
-        <div class="reconcile-card open" id="reconcile-action-box">
-          <div class="evidence-head" style="margin-bottom:10px">
-            <span class="section-label" style="margin:0">Open Follow-Up Reconciliation</span>
-            <span class="badge b-amber"><span aria-hidden="true">!</span>Action needed</span>
+      reconcileHtml = `
+        <div class="reconcile-strip" id="reconcile-action-box">
+          <div class="reconcile-head">
+            <span class="reconcile-title">Open Follow-Up Reconciliation</span>
+            <span class="reconcile-status-open">Follow-up required</span>
           </div>
           <div class="form-grid">
             <label class="field">Operator <input class="mono-in" id="rec-operator" value="ops-director-priya" /></label>
             <label class="field">Reconciliation Note <input id="rec-note" value="Verified fee delta against preserved v1 and live v2 evidence." /></label>
           </div>
-          <div class="actions-row" style="margin-top:10px">
+          <div class="actions-row" style="margin-top:12px">
             <button type="button" class="primary sm" id="btn-mark-reconciled" data-reconcile-did="${esc(did)}" data-reconcile-batch="${esc(recState.replay_batch_id)}">Mark Reconciled</button>
           </div>
         </div>
       `;
     }
 
-    // 5. EXPANDABLE TECHNICAL DETAILS (Collapsed by default!)
+    // Technical details drawer (one action away, collapsed by default)
     const cands = (rep ? rep.after.candidates_evaluated : orig.candidates_evaluated) || [];
     const candRows = cands.length
       ? cands.map(c => `
           <tr>
             <td class="mono"><strong>${esc(c.exception_id)} v${esc(c.revision)}</strong><div class="muted" style="font-size:11px">${esc(c.supplier_id)} · ${esc(c.sku)}</div></td>
             <td class="mono">${c.meko_search_score != null ? esc(c.meko_search_score) : '—'}</td>
-            <td>${c.matched ? '<span class="badge b-green">Matched</span>' : `<span class="badge b-neutral">${esc(REJECTION_LABELS[c.rejection_code] || c.rejection_code)}</span>`}</td>
-            <td style="font-size:12px" class="text-2">${esc(c.rejection_detail)}</td>
+            <td><span class="state-text ${c.matched ? 'sage' : 'muted'}">${c.matched ? 'Matched' : esc(REJECTION_LABELS[c.rejection_code] || c.rejection_code)}</span></td>
+            <td class="ink-2" style="font-size:12.5px">${esc(c.rejection_detail)}</td>
           </tr>
         `).join('')
-      : '<tr><td colspan="4" class="muted">No candidate exception rules evaluated.</td></tr>';
+      : '<tr><td colspan="4" class="muted">No candidate rules evaluated.</td></tr>';
 
     const tracesHtml = (data.multi_agent_traces || []).map(t => {
       const msgs = (t.messages || []).map(m => `
-        <div style="margin-top:6px;font-size:12px">
-          <div class="text-2"><strong>Output:</strong> ${esc(m.output)}</div>
+        <div style="margin-top:5px;font-size:12.5px">
+          <div class="ink-2"><strong>Output:</strong> ${esc(m.output)}</div>
           <div class="muted"><strong>Reasoning:</strong> ${esc(m.reasoning)}</div>
           <div class="mono muted" style="font-size:11px">message_id=${esc(m.message_id)}</div>
         </div>
@@ -2250,28 +2326,28 @@ async function inspectDecision(did) {
       `;
     }).join('');
 
-    const techMetaLines = [];
+    const techKv = [];
     if (orig.decision_artifact_sha256) {
-      techMetaLines.push(`<div class="kv-item"><span class="kv-k">Original Decision SHA-256</span><span class="kv-v mono">${esc(orig.decision_artifact_sha256)}</span></div>`);
+      techKv.push(`<div class="kv-item"><span class="kv-k">Original Decision SHA-256</span><span class="kv-v mono">${esc(orig.decision_artifact_sha256)}</span></div>`);
     }
     if (lres?.applied_evidence_document_id) {
-      techMetaLines.push(`<div class="kv-item"><span class="kv-k">Meko KB Document ID</span><span class="kv-v mono">${esc(lres.applied_evidence_document_id)}</span></div>`);
+      techKv.push(`<div class="kv-item"><span class="kv-k">Meko KB Document ID</span><span class="kv-v mono">${esc(lres.applied_evidence_document_id)}</span></div>`);
     }
     if (lres?.applied_evidence_artifact_sha256) {
-      techMetaLines.push(`<div class="kv-item"><span class="kv-k">Bulletin Artifact SHA-256</span><span class="kv-v mono">${esc(lres.applied_evidence_artifact_sha256)}</span></div>`);
+      techKv.push(`<div class="kv-item"><span class="kv-k">Bulletin Artifact SHA-256</span><span class="kv-v mono">${esc(lres.applied_evidence_artifact_sha256)}</span></div>`);
     }
     if (lres?.applied_evidence_kb_score != null) {
-      techMetaLines.push(`<div class="kv-item"><span class="kv-k">Diagnostic KB Score</span><span class="kv-v mono">${esc(lres.applied_evidence_kb_score)}</span></div>`);
+      techKv.push(`<div class="kv-item"><span class="kv-k">Diagnostic KB Score</span><span class="kv-v mono">${esc(lres.applied_evidence_kb_score)}</span></div>`);
     }
     if (lres?.applied_meko_score != null) {
-      techMetaLines.push(`<div class="kv-item"><span class="kv-k">Diagnostic Learning Score</span><span class="kv-v mono">${esc(lres.applied_meko_score)}</span></div>`);
+      techKv.push(`<div class="kv-item"><span class="kv-k">Diagnostic Learning Score</span><span class="kv-v mono">${esc(lres.applied_meko_score)}</span></div>`);
     }
     if (recState?.meko_reconciliation_sha256) {
-      techMetaLines.push(`<div class="kv-item"><span class="kv-k">Reconciliation Artifact SHA-256</span><span class="kv-v mono">${esc(recState.meko_reconciliation_sha256)}</span></div>`);
+      techKv.push(`<div class="kv-item"><span class="kv-k">Reconciliation SHA-256</span><span class="kv-v mono">${esc(recState.meko_reconciliation_sha256)}</span></div>`);
     }
 
     const artifactsHtml = (data.verified_artifacts || []).map(a => `
-      <details class="tech-details" style="margin-top:8px;margin-bottom:0;background:var(--surface)">
+      <details class="tech-details">
         <summary class="mono" style="font-size:12px">✓ ${esc(a.role)} (${esc(a.filename || '')}) · ${esc((a.content_hash || '').slice(0, 18))}…</summary>
         <div class="tech-body">
           <div class="mono muted wrap-any" style="font-size:11px;margin-bottom:6px">sha256: ${esc(a.content_hash || '')}</div>
@@ -2280,49 +2356,170 @@ async function inspectDecision(did) {
       </details>
     `).join('');
 
-    html += `
-      <div class="tech-section">
-        <div class="section-label">Technical Details &amp; Cryptographic Proof</div>
-        <details class="tech-details">
-          <summary>Candidate rules evaluated (${cands.length})</summary>
-          <div class="tech-body">
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Rule Revision</th><th>Diagnostic Score</th><th>Policy Decision</th><th>Why</th></tr></thead>
-                <tbody>${candRows}</tbody>
-              </table>
+    const html = `
+      <div class="fade-in">
+        <h2 class="lead-headline">${headlineHtml}</h2>
+
+        <section class="comparison-band ${rep?.impacted ? 'is-changed' : ''}" aria-label="Before and after policy comparison">
+          <div class="comparison-row">
+            <div class="comp-col">
+              <span class="comp-kicker">Original decision</span>
+              <div class="comp-figure ${origFigCls}">${esc(origFig)}</div>
+              <div class="comp-outcome-sub">${esc(outcomeShortLabel(orig.outcome))}</div>
+              <div class="comp-prov">${esc(origRule)} · ${esc(formatShortTs(orig.evaluated_at))}</div>
+            </div>
+
+            <div class="comp-direction">
+              <div class="dir-track ${dirCls}">
+                <span class="dir-line" aria-hidden="true"></span>
+                <span class="dir-arrow" aria-hidden="true">→</span>
+                <span class="dir-line" aria-hidden="true"></span>
+              </div>
+              <span class="dir-label ${dirLabelCls}">${esc(dirText)}</span>
+              ${dirExtra}
+            </div>
+
+            <div class="comp-col">
+              <span class="comp-kicker">Under current policy</span>
+              <div class="comp-figure ${curFigCls}">${esc(curFig)}</div>
+              <div class="comp-outcome-sub">${esc(curSub)}</div>
+              <div class="comp-prov">${esc(curProv)}</div>
             </div>
           </div>
-        </details>
 
-        <details class="tech-details">
-          <summary>Cross-agent Meko traces (${(data.multi_agent_traces || []).length} conversations)</summary>
-          <div class="tech-body">${tracesHtml || '<div class="muted">No conversations found.</div>'}</div>
-        </details>
-
-        <details class="tech-details">
-          <summary>Hashes, retrieval scores &amp; SHA-256 artifacts (${(data.verified_artifacts || []).length} verified)</summary>
-          <div class="tech-body">
-            ${techMetaLines.length ? `<div class="meta-kv" style="margin-bottom:12px">${techMetaLines.join('')}</div>` : ''}
-            ${artifactsHtml}
+          <div class="comparison-reason">
+            <p class="reason-text">${esc(reasonText)}</p>
+            ${subNotes.length ? `<div class="reason-subline">${subNotes.join(' <span class="sep">·</span> ')}</div>` : ''}
+            ${req.raw_intake_text ? `<div class="raw-slip"><span>Raw dock note:</span> "${esc(req.raw_intake_text)}"</div>` : ''}
           </div>
-        </details>
+        </section>
+
+        ${evidenceHtml}
+        ${reconcileHtml}
+
+        <section class="tech-drawer hidden" id="tech-drawer" aria-label="Technical audit details">
+          <details class="tech-details" open>
+            <summary>Candidate rules evaluated (${cands.length})</summary>
+            <div class="tech-body">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Rule Revision</th><th>Diagnostic Score</th><th>Policy Decision</th><th>Detail</th></tr></thead>
+                  <tbody>${candRows}</tbody>
+                </table>
+              </div>
+            </div>
+          </details>
+
+          <details class="tech-details">
+            <summary>Cross-agent Meko traces (${(data.multi_agent_traces || []).length} conversations)</summary>
+            <div class="tech-body">${tracesHtml || '<div class="muted">No conversations recorded.</div>'}</div>
+          </details>
+
+          <details class="tech-details">
+            <summary>SHA-256 artifacts, KB IDs &amp; retrieval scores (${(data.verified_artifacts || []).length} verified)</summary>
+            <div class="tech-body">
+              ${techKv.length ? `<div class="meta-kv">${techKv.join('')}</div>` : ''}
+              ${artifactsHtml}
+            </div>
+          </details>
+        </section>
       </div>
     `;
 
     document.getElementById('inspector-body').innerHTML = html;
   } catch (e) {
-    vpill.className = 'pill err';
-    vpill.textContent = 'Error';
-    document.getElementById('inspector-body').innerHTML = `<div class="status-box rejected"><div class="status-box-title">✕ Audit lookup failed</div><div>${esc(e.message)}</div></div>`;
+    vpill.className = 'verify-indicator err';
+    vpill.textContent = '✕ Lookup failed';
+    document.getElementById('inspector-body').innerHTML = `<div class="status-line rejected"><div class="status-line-title">Audit lookup failed</div><div>${esc(e.message)}</div></div>`;
   }
+}
+
+function renderRevisions() {
+  const tbody = document.getElementById('revisions-tbody');
+  const rows = SNAPSHOT.revisions || [];
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">No exception revisions recorded yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(r => {
+    let st = `<span class="state-text muted">${esc(r.approval_status)}</span>`;
+    if (r.approval_status === 'revoked') st = `<span class="state-text rust">Revoked</span>`;
+    else if (r.is_superseded) st = `<span class="state-text amber">Superseded</span>`;
+    else if (r.is_expired) st = `<span class="state-text muted">Expired</span>`;
+    else if (r.is_latest_approved) st = `<span class="state-text sage">Active</span>`;
+    else if (r.approval_status === 'draft_pending_ops') st = `<span class="state-text amber">Draft (holds)</span>`;
+    return `
+      <tr>
+        <td class="mono"><strong>${esc(r.exception_id)} v${esc(r.revision)}</strong><div class="muted" style="font-size:11px">${r.supersedes_revision ? 'supersedes v' + esc(r.supersedes_revision) : 'initial'}</div></td>
+        <td>${st}<div class="muted" style="font-size:11.5px">${r.promoted ? 'Promoted' : 'Not promoted'}</div></td>
+        <td><div class="mono">${esc(r.supplier_id)} / ${esc(r.sku)}</div><div class="muted" style="font-size:11.5px">${esc(r.supplier_name)}</div></td>
+        <td class="mono">${esc((r.lot_scope || []).join(', ') || '—')}</td>
+        <td><div>${esc(r.approved_by || 'Pending')}</div><div class="muted mono" style="font-size:11px">${esc(r.bulletin_ref)}</div></td>
+        <td class="mono muted" style="font-size:11px">${esc((r.artifact_sha256 || '').slice(0, 14))}…</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderBulletins() {
+  const tbody = document.getElementById('bulletins-tbody');
+  if (!tbody) return;
+  const rows = SNAPSHOT.bulletins || [];
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">No supplier bulletins indexed in Meko KB yet. Complete Step 01 above.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(b => {
+    let st = `<span class="state-text muted">Indexed</span>`;
+    if (b.is_superseded) st = `<span class="state-text amber">Superseded</span>`;
+    else if (b.is_expired) st = `<span class="state-text muted">Expired</span>`;
+    else if (b.is_future) st = `<span class="state-text amber">Future effective</span>`;
+    else if (b.is_latest_governing) st = `<span class="state-text sage">Active Governing</span>`;
+    return `
+      <tr>
+        <td class="mono"><strong>${esc(b.bulletin_id)} v${esc(b.version)}</strong><div class="muted" style="font-family:var(--sans);font-size:12px">${esc(b.title)}</div></td>
+        <td>${st}</td>
+        <td class="mono">${esc(b.supplier_id)} / ${esc(b.sku)}</td>
+        <td class="mono muted" style="font-size:11px">${esc((b.document_id || '').slice(0, 18))}…</td>
+        <td class="mono muted" style="font-size:11px">${esc((b.artifact_sha256 || '').slice(0, 16))}…</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderLearnings() {
+  const tbody = document.getElementById('learnings-tbody');
+  if (!tbody) return;
+  const rows = SNAPSHOT.alias_mappings || [];
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">No governed intake learnings published yet. Preview a clause in Step 02 before approving.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(m => {
+    let st = `<span class="state-text muted">${esc(m.approval_status)}</span>`;
+    if (m.approval_status === 'revoked') st = `<span class="state-text rust">Revoked</span>`;
+    else if (m.is_superseded) st = `<span class="state-text amber">Superseded</span>`;
+    else if (m.is_expired) st = `<span class="state-text muted">Expired</span>`;
+    else if (m.is_latest_approved) st = `<span class="state-text sage">Active Promoted</span>`;
+    else if (m.approval_status === 'draft_pending_ops') st = `<span class="state-text amber">Draft (unpromoted)</span>`;
+    return `
+      <tr>
+        <td class="mono"><strong>${esc(m.mapping_id)} v${esc(m.revision)}</strong></td>
+        <td>${st}<div class="muted" style="font-size:11.5px">${m.promoted ? 'Collective Memory' : 'Not promoted'}</div></td>
+        <td><div>"${esc(m.source_phrase)}"</div><div class="muted mono" style="font-size:11px">${esc((m.warehouse_scope || []).join(', '))}</div></td>
+        <td class="mono">${esc(m.canonical_supplier_id)} / ${esc(m.canonical_sku)}</td>
+        <td><div class="mono">${esc(m.supplier_evidence_ref)}</div><div class="muted" style="font-size:11.5px">${esc(m.approved_by || 'Pending')}</div></td>
+        <td class="mono muted" style="font-size:11px">${esc((m.artifact_sha256 || '').slice(0, 14))}…</td>
+      </tr>
+    `;
+  }).join('');
 }
 
 async function triggerReplay(decisionIds=null) {
   const btn = document.getElementById('btn-replay');
   const prevText = btn.textContent;
   btn.disabled = true;
-  btn.textContent = decisionIds ? 'Replaying decision…' : 'Replaying under current policy…';
+  btn.textContent = decisionIds ? 'Replaying case…' : 'Replaying policy…';
   try {
     const payload = { reason: 'Operator console live replay against current Meko revisions' };
     if (decisionIds) payload.decision_ids = decisionIds;
@@ -2355,7 +2552,7 @@ async function triggerReport() {
     document.getElementById('report-meta').textContent = `Report ${data.report_id} · Meko artifact sha256=${data.artifact_sha256} · ${data.summary}`;
     document.getElementById('report-md').textContent = data.markdown;
     switchTab('report');
-    showToast(`Audit report ${data.report_id} saved to Meko (${data.artifact_sha256.slice(0, 12)}…).`);
+    showToast(`Audit report ${data.report_id} saved to Meko.`);
   } catch (e) {
     showToast(e.message, true);
   } finally {
@@ -2407,23 +2604,23 @@ async function submitBulletin(ev) {
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
   btn.textContent = 'Indexing in Meko KB…';
-  banner.className = 'status-box loading';
-  banner.innerHTML = `<div class="status-box-title">◔ Indexing ${esc(body.bulletin_id)} v${esc(body.version)} in Meko Knowledge Base…</div><div class="text-2">Waiting for KB indexing completion and binding real document ID to SHA-256 artifact.</div>`;
+  banner.className = 'status-line';
+  banner.innerHTML = `<div class="status-line-title">Indexing ${esc(body.bulletin_id)} v${esc(body.version)} in Meko KB…</div><div class="muted">Waiting for indexing completion and SHA-256 artifact binding.</div>`;
   try {
     const res = await fetch('/api/bulletins', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to index supplier bulletin');
     const isSup = !!body.supersedes_version;
-    banner.className = isSup ? 'status-box hold' : 'status-box verified';
+    banner.className = isSup ? 'status-line hold' : 'status-line verified';
     banner.innerHTML = `
-      <div class="status-box-title">${isSup ? '! Activated & Superseded Prior Version' : '✓ Indexed & Activated in Meko KB'}: ${esc(body.bulletin_id)} v${esc(body.version)}</div>
+      <div class="status-line-title">${isSup ? 'Activated & superseded prior version' : 'Indexed & verified in Meko KB'}: ${esc(body.bulletin_id)} v${esc(body.version)}</div>
       <div class="mono muted wrap-any" style="font-size:11.5px">KB document_id=${esc(data.document_id || '')} · artifact_sha256=${esc((data.artifact_sha256 || '').slice(0, 20))}…</div>
     `;
-    showToast(`Indexed & activated ${body.bulletin_id} v${body.version} in Meko KB.`);
+    showToast(`Indexed ${body.bulletin_id} v${body.version} in Meko KB.`);
     await loadSnapshot();
   } catch (e) {
-    banner.className = 'status-box rejected';
-    banner.innerHTML = `<div class="status-box-title">✕ Bulletin Indexing Rejected</div><div>${esc(e.message)}</div>`;
+    banner.className = 'status-line rejected';
+    banner.innerHTML = `<div class="status-line-title">Bulletin indexing rejected</div><div>${esc(e.message)}</div>`;
     showToast(e.message, true);
   } finally {
     btn.disabled = false;
@@ -2439,28 +2636,54 @@ async function previewEvidence() {
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
   btn.textContent = 'Querying Meko KB…';
-  box.className = 'status-box loading';
-  box.innerHTML = `<div class="status-box-title">◔ Verifying supporting clause in Meko Knowledge Base…</div><div class="text-2">Retrieving chunk from bound KB document and checking verbatim SHA-256 artifact match.</div>`;
+  box.className = 'status-line';
+  box.innerHTML = `<div class="status-line-title">Verifying supporting clause in Meko KB…</div><div class="muted">Checking bound KB document ID and verbatim SHA-256 artifact bytes.</div>`;
   try {
     const res = await fetch('/api/learnings/preview-evidence', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Bulletin verification failed');
     LAST_PREVIEW_STATE = 'verified';
     updateStepper();
-    box.className = 'status-box verified';
+    const highlighted = highlightPassage(data.clause_excerpt, [body.source_phrase, body.canonical_sku]);
+    box.className = '';
     box.innerHTML = `
-      <div class="status-box-title">✓ Verified Supporting Clause in Meko KB (${esc(data.bulletin_id)} v${esc(data.version)})</div>
-      <blockquote class="evidence-clause" style="margin:8px 0 10px">"${esc(data.clause_excerpt)}"</blockquote>
-      <div class="mono muted wrap-any" style="font-size:11.5px">KB document_id=${esc(data.document_id)} · artifact_sha256=${esc((data.artifact_sha256 || '').slice(0, 20))}… · diagnostic KB score=${esc(data.diagnostic_kb_score)}</div>
+      <div class="evidence-doc" style="margin-bottom:0">
+        <div class="doc-header">
+          <div class="doc-source-group">
+            <span class="doc-kind">Verified Supporting Clause</span>
+            <span class="doc-ref">${esc(data.bulletin_id)} v${esc(data.version)}</span>
+          </div>
+          <span class="doc-stamp verified">Verified</span>
+        </div>
+        <p class="doc-passage">"${highlighted}"</p>
+        <div class="doc-footer">
+          <div class="doc-footer-meta mono" style="font-size:11.5px">
+            <span>KB doc <strong>${esc((data.document_id || '').slice(0, 14))}…</strong></span>
+            <span>SHA-256 <strong>${esc((data.artifact_sha256 || '').slice(0, 16))}…</strong></span>
+            <span>Diagnostic score <strong>${esc(data.diagnostic_kb_score)}</strong></span>
+          </div>
+        </div>
+      </div>
     `;
   } catch (e) {
     LAST_PREVIEW_STATE = 'rejected';
     updateStepper();
-    box.className = 'status-box rejected';
-    box.innerHTML = `<div class="status-box-title">✕ Evidence Verification Rejected</div><div class="text-2">${esc(e.message)}</div>`;
+    box.className = '';
+    box.innerHTML = `
+      <div class="evidence-doc unavailable" style="margin-bottom:0">
+        <div class="doc-header">
+          <div class="doc-source-group">
+            <span class="doc-kind">Evidence Verification Rejected</span>
+            <span class="doc-ref">${esc(body.evidence_bulletin_id || 'Missing reference')}</span>
+          </div>
+          <span class="doc-stamp unavailable">Unavailable</span>
+        </div>
+        <p class="doc-passage">${esc(e.message)}</p>
+      </div>
+    `;
   } finally {
     btn.disabled = false;
-    btn.textContent = '2. Preview Supporting Clause in Meko KB';
+    btn.textContent = 'Preview Supporting Clause in Meko KB';
   }
 }
 
@@ -2472,26 +2695,26 @@ async function submitLearning(ev) {
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
   btn.textContent = 'Verifying & Promoting…';
-  banner.className = 'status-box loading';
-  banner.innerHTML = `<div class="status-box-title">◔ Verifying bulletin evidence &amp; publishing learning…</div>`;
+  banner.className = 'status-line';
+  banner.innerHTML = `<div class="status-line-title">Verifying bulletin evidence &amp; promoting learning…</div>`;
   try {
     const res = await fetch('/api/learnings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to publish learning');
-    banner.className = data.promoted ? 'status-box verified' : 'status-box hold';
+    banner.className = data.promoted ? 'status-line verified' : 'status-line hold';
     banner.innerHTML = `
-      <div class="status-box-title">${data.promoted ? '✓ Approved & Promoted to Meko Collective Memory' : '! Recorded (Unpromoted — Holds Returns)'}: ${esc(body.mapping_id)} v${esc(body.revision)}</div>
+      <div class="status-line-title">${data.promoted ? 'Approved & promoted to Meko Collective Memory' : 'Recorded as draft (unpromoted — holds returns)'}: ${esc(body.mapping_id)} v${esc(body.revision)}</div>
       <div class="mono muted wrap-any" style="font-size:11.5px">artifact_sha256=${esc((data.artifact_sha256 || '').slice(0, 20))}… · promoted=${esc(data.promoted)}</div>
     `;
-    showToast(`Published learning ${body.mapping_id} v${body.revision} to Meko (promoted=${data.promoted}).`);
+    showToast(`Published learning ${body.mapping_id} v${body.revision}.`);
     await loadSnapshot();
   } catch (e) {
-    banner.className = 'status-box rejected';
-    banner.innerHTML = `<div class="status-box-title">✕ Learning Approval Rejected</div><div class="text-2">${esc(e.message)}</div>`;
+    banner.className = 'status-line rejected';
+    banner.innerHTML = `<div class="status-line-title">Learning approval rejected</div><div>${esc(e.message)}</div>`;
     showToast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = '3. Approve & Publish Learning to Meko';
+    btn.textContent = 'Approve & Publish Learning to Meko';
   }
 }
 
@@ -2506,7 +2729,7 @@ async function submitRevision(ev) {
     const res = await fetch('/api/revisions', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to record revision');
-    showToast(`Recorded ${body.exception_id} v${body.revision} in Meko (sha256=${data.artifact_sha256.slice(0, 12)}…, promoted=${data.promoted}).`);
+    showToast(`Recorded ${body.exception_id} v${body.revision} in Meko.`);
     await loadSnapshot();
   } catch (e) {
     showToast(e.message, true);
@@ -2545,7 +2768,7 @@ async function submitReturn(ev) {
   const fd = new FormData(ev.target);
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
-  btn.textContent = 'Running Intake + Evaluator Agents…';
+  btn.textContent = 'Running Intake & Evaluator…';
   try {
     const res = await fetch('/api/returns', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const data = await res.json();
@@ -2559,7 +2782,7 @@ async function submitReturn(ev) {
     showToast(e.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Run Intake Agent → Independent Evaluator';
+    btn.textContent = 'Run Intake & Independent Evaluator';
   }
 }
 
@@ -2584,8 +2807,19 @@ async function submitReconcile(did, batchId) {
   }
 }
 
-// Delegated event bindings (zero inline JS interpolating stored IDs)
+// Delegated event listeners (zero inline JS interpolating stored IDs)
 document.getElementById('inspector-body').addEventListener('click', (ev) => {
+  const techBtn = ev.target.closest('#btn-toggle-tech');
+  if (techBtn) {
+    const drawer = document.getElementById('tech-drawer');
+    if (drawer) {
+      const open = drawer.classList.contains('hidden');
+      drawer.classList.toggle('hidden', !open);
+      techBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      techBtn.textContent = open ? 'Hide technical details ▴' : 'Technical details ▾';
+    }
+    return;
+  }
   const recBtn = ev.target.closest('button[data-reconcile-did]');
   if (recBtn && recBtn.dataset.reconcileDid) {
     submitReconcile(recBtn.dataset.reconcileDid, recBtn.dataset.reconcileBatch || '');
