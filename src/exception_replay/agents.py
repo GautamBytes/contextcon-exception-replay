@@ -2140,6 +2140,8 @@ class AuditReplayAgent:
             job = yb_index.get_replay_job(resume_job_id)
             if not job:
                 raise KeyError(f"Replay job '{resume_job_id}' not found in YugabyteDB.")
+            if job["datapack_id"] != dp_id:
+                raise ValueError(f"Replay job '{resume_job_id}' belongs to a different datapack.")
             replay_ts = str(job["frozen_replayed_at"])
             frozen_rule_shas = set(job.get("frozen_rule_shas") or [])
             frozen_mapping_shas = set(job.get("frozen_mapping_shas") or [])
@@ -2147,6 +2149,11 @@ class AuditReplayAgent:
             fallback_reason = None
             live_revisions = [r for r in all_revisions if r.artifact_sha256 in frozen_rule_shas]
             live_mappings = [m for m in all_mappings if m.artifact_sha256 in frozen_mapping_shas]
+            if (
+                {r.artifact_sha256 for r in live_revisions} != frozen_rule_shas
+                or {m.artifact_sha256 for m in live_mappings} != frozen_mapping_shas
+            ):
+                raise ValueError(f"Frozen rule or learning evidence is missing for replay job '{resume_job_id}'.")
             reason = str(job.get("reason") or reason)
         else:
             replay_ts = replayed_at or utc_now_iso()
@@ -2208,9 +2215,11 @@ class AuditReplayAgent:
                             "replay_memory_id": ex.get("memory_id"),
                         }
                     )
+                else:
+                    raise ValueError(f"Meko replay evidence for acknowledged decision '{did}' is missing.")
                 continue
             if did not in original_by_id:
-                continue
+                raise ValueError(f"Frozen decision '{did}' is missing from datapack for replay job '{active_job_id}'.")
 
             # Vulnerable-boundary idempotency check: if Meko ALREADY holds this (job_id, decision_id)
             # replay artifact (from a crash right after Meko write and before SQL ack), verify & ack in SQL
@@ -2491,7 +2500,7 @@ class AuditReplayAgent:
             replayed_now += 1
             results.append(rep_full)
 
-        final_job = yb_index.mark_replay_job_completed(active_job_id)
+        final_job = yb_index.mark_replay_job_completed(active_job_id, datapack_id=dp_id)
         all_impacted_in_run = sorted({r["decision_id"] for r in results if r.get("impacted")})
         return {
             "job_id": active_job_id,

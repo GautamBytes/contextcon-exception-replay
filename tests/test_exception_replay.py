@@ -9,6 +9,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,7 +48,7 @@ from exception_replay.scenarios import (  # noqa: E402
     post_restart_v2_request,
 )
 from exception_replay.web_ui import create_server  # noqa: E402
-from exception_replay.yugabyte_index import YugabyteConfig, YugabyteOperationalIndex  # noqa: E402
+from exception_replay.yugabyte_index import YugabyteConfig, YugabyteIndexError, YugabyteOperationalIndex  # noqa: E402
 
 
 class PolicyUnitTests(unittest.TestCase):
@@ -257,6 +258,21 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertTrue(res_ok.resolved)
         self.assertEqual(interp.supplier_id, "SUP-NORTHBAY")
         self.assertEqual(interp.sku, "BRG-4402-SEAL")
+
+        for name, request, mode in (
+            ("ambiguous parts", mk_raw("NB sealed 4402 or 4403 nitrile bearing"), "meko_semantic"),
+            ("different supplier", replace(mk_raw(base_map.source_phrase), supplier_id="SUP-VALVECRAFT"), "meko_semantic"),
+            ("different SKU", replace(mk_raw(base_map.source_phrase), sku="BRG-4403-SEAL"), "meko_semantic"),
+            ("exact lookup conflict", replace(mk_raw(base_map.source_phrase), supplier_id="SUP-VALVECRAFT"), "exact_normalized"),
+            ("exact lookup ambiguity", replace(mk_raw("Possibly part 4403"), raw_part_text=base_map.source_phrase), "exact_normalized"),
+        ):
+            with self.subTest(name=name):
+                interpreted, learning = resolve_intake_learning(
+                    request, [wrap(base_map, "sha-m1")], evaluated_at="2026-12-11T09:00:00Z", mode=mode,
+                )
+                self.assertFalse(learning.resolved)
+                self.assertEqual(interpreted, request)
+                self.assertIsNone(learning.applied_mapping_id)
 
         # 2. Unpromoted approved mapping fails closed
         _, res_unprom = resolve_intake_learning(
@@ -1031,6 +1047,14 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             self.assertEqual(mid_job["status"], "RUNNING")
             mid_status = {it["decision_id"]: it["status"] for it in mid_job["items"]}
             self.assertEqual(mid_status, {"DEC-RET-0001": "COMPLETED", "DEC-RET-0002": "PENDING", "DEC-RET-0003": "PENDING"})
+
+            wrong_workspace = AuditReplayAgent(datapack_name="exception-replay-yb-crash-other-dp")
+            with self.assertRaisesRegex(ValueError, "belongs to a different datapack"):
+                wrong_workspace.replay_with_ysql_checkpoint(yb, resume_job_id="ybjob-crash-proof")
+            self.assertEqual(yb.get_replay_job("ybjob-crash-proof"), mid_job)
+            with self.assertRaisesRegex(YugabyteIndexError, "unacknowledged"):
+                yb.mark_replay_job_completed("ybjob-crash-proof", datapack_id=dp_id)
+            self.assertEqual(yb.get_replay_job("ybjob-crash-proof"), mid_job)
 
             # Record a NEWER v3 revision BEFORE resuming to prove the resumed job respects its frozen v2 snapshot!
             nb_v3 = SupplierExceptionRevision(

@@ -505,14 +505,17 @@ class YugabyteOperationalIndex:
               impacted, stale_evidence, restocking_fee_delta_pct,
               reconciliation_state, meko_before_sha256, meko_replay_sha256,
               meko_replay_conversation_id, replayed_at
-          ) VALUES (
-              $1->>'datapack_id', $1->>'replay_batch_id', $1->>'decision_id',
-              $1->>'before_outcome', $1->>'after_outcome', $1->>'delta_status',
-              ($1->>'impacted')::boolean, ($1->>'stale_evidence')::boolean,
-              ($1->>'restocking_fee_delta_pct')::int, $1->>'reconciliation_state',
-              $1->>'meko_before_sha256', $1->>'meko_replay_sha256',
-              $1->>'meko_replay_conversation_id', $1->>'replayed_at'
           )
+          SELECT $1->>'datapack_id', $1->>'replay_batch_id', $1->>'decision_id',
+                 $1->>'before_outcome', $1->>'after_outcome', $1->>'delta_status',
+                 ($1->>'impacted')::boolean, ($1->>'stale_evidence')::boolean,
+                 ($1->>'restocking_fee_delta_pct')::int, $1->>'reconciliation_state',
+                 $1->>'meko_before_sha256', $1->>'meko_replay_sha256',
+                 $1->>'meko_replay_conversation_id', $1->>'replayed_at'
+          FROM {sc}.replay_job_items AS item
+          WHERE item.job_id = $1->>'replay_batch_id'
+            AND item.decision_id = $1->>'decision_id'
+            AND item.datapack_id = $1->>'datapack_id'
           ON CONFLICT (datapack_id, replay_batch_id, decision_id)
           DO UPDATE SET
               delta_status = EXCLUDED.delta_status,
@@ -526,7 +529,8 @@ class YugabyteOperationalIndex:
               meko_conversation_id = $1->>'meko_replay_conversation_id',
               updated_at = now()
           WHERE job_id = $1->>'replay_batch_id'
-            AND decision_id = $1->>'decision_id';
+            AND decision_id = $1->>'decision_id'
+            AND datapack_id = $1->>'datapack_id';
 
         EXECUTE u_rep(convert_from(decode(:'payload_b64', 'base64'), 'UTF8')::jsonb);
         EXECUTE u_item(convert_from(decode(:'payload_b64', 'base64'), 'UTF8')::jsonb);
@@ -665,14 +669,12 @@ class YugabyteOperationalIndex:
               $1->>'reason', $1->>'frozen_replayed_at',
               $1->'frozen_rule_shas', $1->'frozen_mapping_shas',
               $1->'frozen_candidate_ids', 'RUNNING'
-          )
-          ON CONFLICT (job_id) DO NOTHING;
+          );
 
         PREPARE p_items (jsonb) AS
           INSERT INTO {sc}.replay_job_items (job_id, decision_id, datapack_id, status)
           SELECT x->>'job_id', x->>'decision_id', x->>'datapack_id', 'PENDING'
-          FROM jsonb_array_elements($1->'items') AS x
-          ON CONFLICT (job_id, decision_id) DO NOTHING;
+          FROM jsonb_array_elements($1->'items') AS x;
 
         EXECUTE p_job(convert_from(decode(:'payload_b64', 'base64'), 'UTF8')::jsonb);
         EXECUTE p_items(convert_from(decode(:'payload_b64', 'base64'), 'UTF8')::jsonb);
@@ -708,13 +710,32 @@ class YugabyteOperationalIndex:
         )
         return {**jobs[0], "items": items}
 
-    def mark_replay_job_completed(self, job_id: str) -> dict[str, Any]:
+    def mark_replay_job_completed(self, job_id: str, *, datapack_id: str) -> dict[str, Any]:
         sc = self.config.schema
-        self._exec_prepared(
-            f"UPDATE {sc}.replay_jobs SET status = 'COMPLETED', updated_at = now() WHERE job_id = $1->>'job_id'",
-            {"job_id": job_id},
+        updated_job_id = self._exec_prepared(
+            f"""
+            UPDATE {sc}.replay_jobs AS job
+            SET status = 'COMPLETED', updated_at = now()
+            WHERE job.job_id = $1->>'job_id'
+              AND job.datapack_id = $1->>'datapack_id'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements_text(job.frozen_candidate_ids) AS frozen(decision_id)
+                  LEFT JOIN {sc}.replay_job_items AS item
+                    ON item.job_id = job.job_id
+                   AND item.datapack_id = job.datapack_id
+                   AND item.decision_id = frozen.decision_id
+                  WHERE item.status IS DISTINCT FROM 'COMPLETED'
+                     OR NULLIF(item.meko_replay_sha256, '') IS NULL
+              )
+            RETURNING job.job_id
+            """,
+            {"job_id": job_id, "datapack_id": datapack_id},
         )
-        return self.get_replay_job(job_id) or {}
+        job = self.get_replay_job(job_id)
+        if updated_job_id != job_id or not job or job["datapack_id"] != datapack_id:
+            raise YugabyteIndexError(f"Replay job '{job_id}' has unacknowledged decisions or a different owner.")
+        return job
 
     def query_affected_decisions(
         self,

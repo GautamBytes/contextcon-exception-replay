@@ -906,6 +906,20 @@ def _extract_part_numbers(text: str) -> set[str]:
     return set(_PART_NUM_RE.findall(cleaned))
 
 
+def _mapping_identity_conflict(
+    request: ReturnRequest, mapping: IntakeAliasMapping, raw_part_numbers: set[str]
+) -> tuple[str, str] | None:
+    supplied_identity = (request.supplier_id.strip().upper(), request.sku.strip().upper())
+    mapped_identity = (mapping.canonical_supplier_id.strip().upper(), mapping.canonical_sku.strip().upper())
+    if any(supplied and supplied != mapped for supplied, mapped in zip(supplied_identity, mapped_identity)):
+        return "conflicting_structured_identity", "The learned mapping contradicts supplied supplier or SKU evidence."
+
+    mapped_part_numbers = _extract_part_numbers(mapping.canonical_sku)
+    if raw_part_numbers & mapped_part_numbers and raw_part_numbers - mapped_part_numbers:
+        return "ambiguous_part_numbers", f"Intake names multiple possible parts: {', '.join(sorted(raw_part_numbers))}."
+    return None
+
+
 def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) -> tuple[bool, str | None, str]:
     """Deterministic safety guardrails preventing near-match or cross-supplier mapping leakage."""
     norm_raw = normalize_phrase(raw_text)
@@ -1077,6 +1091,7 @@ def resolve_intake_learning(
     governing = effective_governing_mappings(loaded_mappings, evaluated_at=evaluated_at)
     norm_raw = normalize_phrase(raw_phrase)
     req_wh = request.warehouse_code.strip().upper()
+    raw_part_numbers = _extract_part_numbers(raw_phrase)
 
     ordered = sorted(
         loaded_mappings,
@@ -1100,7 +1115,11 @@ def resolve_intake_learning(
                 normalize_phrase(f"{m.canonical_supplier_name} {m.canonical_part_description}"),
                 normalize_phrase(f"{m.canonical_supplier_id} {m.canonical_sku}"),
             }
-            return norm_raw in exact_targets or normalize_phrase(request.raw_part_text) == normalize_phrase(m.source_phrase)
+            return (
+                norm_raw in exact_targets
+                or normalize_phrase(request.raw_part_text) == normalize_phrase(m.source_phrase)
+                or normalize_phrase(f"{request.raw_supplier_text} {request.raw_part_text}") in exact_targets
+            )
         # Semantic mode: either Meko reranker scored it >= min_meko_score OR exact normalized phrase matches
         score_ok = item.meko_search_score is not None and item.meko_search_score >= min_meko_score
         exact_ok = norm_raw == normalize_phrase(m.source_phrase)
@@ -1115,6 +1134,13 @@ def resolve_intake_learning(
         gov = governing.get(m.mapping_id)
         wh_scopes = [w.strip().upper() for w in m.warehouse_scope]
         wh_ok = "*" in wh_scopes or req_wh in wh_scopes
+
+        identity_conflict = _mapping_identity_conflict(request, m, raw_part_numbers)
+        if identity_conflict:
+            if wh_ok and _raw_targets_mapping(item):
+                code, detail = identity_conflict
+                blocked_trust_failures.append((item, code, detail))
+            continue
 
         # A. Contradictory duplicate mapping
         if key in contradictory:
