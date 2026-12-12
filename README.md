@@ -13,7 +13,7 @@ All data is synthetic (ordinary replacement parts: bearings, valves, belts, cera
 1. **Meko (`127.0.0.1:7791/mcp`) — Mandatory Shared Context & Immutable Evidence Layer**:
    - Uses official Apache 2.0 local Meko (`yugabyte/meko` `1.20261210.0`) with isolated `--data-dir` (`.meko-data/`), running SQLite 3.53.4 + `sqlite-vec` v0.1.9 + local `Xenova/all-MiniLM-L6-v2` embeddings + `Xenova/ms-marco-MiniLM-L-6-v2` reranker. *(We do not equate local Meko's SQLite store with YugabyteDB; Meko Cloud runs on YugabyteDB and exposes cloud-only `amp_*` tools.)*
    - Four **independently started MCP agents** (separate sessions, separate `agent_id`s, separate Meko conversations, zero hidden local JSON database) share one datapack (`exception-replay-ops`):
-     * `supplier-policy-steward`: Indexes `policies/base-returns-policy.md` into Meko KB (`knowledgebase_upload_file`), writes canonical immutable revisions and **human-approved scoped intake alias learnings** (`IntakeAliasMapping`) via SHA-256 `artifact_put` + `memory_add`, and calls `memory_promote` **only** after explicit operator approval (verified against Meko's `promoted_memories` store).
+     * `supplier-policy-steward`: Indexes `policies/base-returns-policy.md` and **versioned supplier bulletins** (`upload-bulletin`) into Meko's Knowledge Base (`knowledgebase_upload_file`) + immutable SHA-256 artifacts (`artifact_put`), binding the real KB `document_id` and activating a bulletin version **only after indexing reaches `completed`**. Writes canonical immutable exception revisions and **bulletin-backed intake alias learnings** (`IntakeAliasMapping`), verifying via `knowledgebase_search` that the supporting clause comes from the active bound document, appears verbatim in the SHA-256 artifact, and supports the specific supplier and part before calling `memory_promote`.
      * `returns-intake-agent`: Captures synthetic replacement-part return requests—including messy raw warehouse notes without canonical IDs—with stable application-owned `decision_id`s (`DEC-RET-0001`..`DEC-RET-0013`) as immutable Meko artifacts and traces.
      * `returns-evaluator-agent`: Independently opens a fresh MCP session, retrieves live approved intake learnings (`context_search`, `memory_search`, verified `promoted_memories`) to interpret raw intake phrases (never bypassing typed scope/part/lot policy), then retrieves exception revisions and runs the **deterministic typed policy engine** (`src/exception_replay/policy.py`).
      * `audit-replay-agent`: Reconstructs full cross-agent Meko traces (`conversation_list` + per-owner `conversation_get` + SHA-256 `artifact_get` across steward, intake, evaluator, learning, replay, and reconciliation), replays historical decisions against effective policy while preserving `v1` artifacts untouched, records attributable operator reconciliation evidence, and stores a plain-English Markdown Audit Report back in Meko.
@@ -87,10 +87,29 @@ YUGABYTE_YSQLSH=/path/to/yugabyte/bin/ysqlsh YUGABYTE_PORT=5433 YUGABYTE_SCHEMA=
 YUGABYTE_YSQLSH=/path/to/yugabyte/bin/ysqlsh YUGABYTE_PORT=5433 YUGABYTE_SCHEMA=exception_replay_demo \
   PYTHONPATH=src python3 -m exception_replay.cli reconcile --decision-id DEC-RET-0002 --note "Credit memo reconciled"
 
-# Reproducible 50-case synthetic evaluation (live Meko A/B/C + offline deterministic-guards check with retrieval bypassed):
+# Index & activate a supplier bulletin in Meko KB + immutable SHA-256 artifact:
+PYTHONPATH=src python3 -m exception_replay.cli upload-bulletin \
+  --bulletin-id SUP-XREF-NB-4402 --version 1 \
+  --supplier-id SUP-NORTHBAY --supplier-name "NorthBay Precision Components" --sku BRG-4402-SEAL \
+  --title "NorthBay 4402 Nitrile Lip Cross-Reference v1" \
+  --body '# Supplier Bulletin SUP-XREF-NB-4402 v1\n\nNorthBay Precision Components (SUP-NORTHBAY) confirms "NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL.'
+
+# Preview & verify the exact supporting clause in Meko KB (diagnostic score; deterministic document/SHA/part checks):
+PYTHONPATH=src python3 -m exception_replay.cli preview-evidence \
+  --bulletin-id SUP-XREF-NB-4402 --version 1 \
+  --source-phrase "NorthBay 4402 nitrile lip bearing" \
+  --canonical-supplier-id SUP-NORTHBAY --canonical-sku BRG-4402-SEAL
+
+# Approve & promote a bulletin-backed intake learning (rejects made-up/superseded/unrelated references):
+PYTHONPATH=src python3 -m exception_replay.cli record-learning \
+  --mapping-id MAP-NB-4402-WH01 --source-phrase "NorthBay 4402 nitrile lip bearing" \
+  --canonical-supplier-id SUP-NORTHBAY --canonical-sku BRG-4402-SEAL \
+  --bulletin-id SUP-XREF-NB-4402 --bulletin-version 1 --reason "Verified against Meko KB bulletin v1"
+
+# Reproducible baseline 50-case synthetic evaluation (live Meko A/B/C + offline deterministic-guards check with retrieval bypassed):
 PYTHONPATH=src python3 -m exception_replay.cli eval-abc
 
-# Standalone offline deterministic-guards ablation (<1s, retrieval gate bypassed):
+# Standalone baseline offline deterministic-guards ablation (<1s, retrieval gate bypassed):
 PYTHONPATH=src python3 -m exception_replay.cli eval-abc --offline-only
 
 # Fail-closed Meko dependency failure proof:
@@ -100,19 +119,22 @@ PYTHONPATH=src python3 -m exception_replay.cli test-fault --decision-id DEC-RET-
 # note: the browser Replay button runs full replay, while YugabyteDB selective replay/resume runs via CLI `yb-replay`):
 PYTHONPATH=src python3 -m exception_replay.cli serve-ui --port 8787
 
-# Full automated test suite (14 tests: policy, governed learning, offline ablation, live Meko, UI hardening, selective YSQL replay, crash/resume & reconciliation):
+# Full automated test suite (17 tests: policy, governed learning, bulletin-backed KB verification & supersession, offline ablation, live Meko, UI hardening, selective YSQL replay, frozen-evidence crash/resume & reconciliation):
 python3 -m unittest tests/test_exception_replay.py -v
 ```
 
 ---
 
-## Governed Shared Learning & Honest 50-Case Synthetic Evaluation
+## Bulletin-Backed Governed Learning & Baseline 50-Case Synthetic Evaluation
 
-When a warehouse return note uses unfamiliar supplier/part wording, intake records an explicit `HOLD_FOR_REVIEW` preserving the raw text. After an operator approves a scoped `IntakeAliasMapping` (supplier, warehouse scope, canonical SKU, validity window, verifiable `supplier_evidence_ref`) and promotes it to Meko Collective Memory, fresh independent sessions reuse that approved mapping on held-out paraphrases while deterministic typed policy still controls all waivers.
+When a warehouse return note uses unfamiliar supplier/part wording, intake records an explicit `HOLD_FOR_REVIEW` preserving the raw text. Every new learning approval through either the UI or CLI now requires a **verified Meko Knowledge Base supplier bulletin**:
+1. The steward indexes the supplier bulletin in Meko KB (`knowledgebase_upload_file`) and stores its original bytes as an immutable SHA-256 artifact (`artifact_put`), activating the version **only after indexing reaches `completed`** and binding `(bulletin_id, version, document_id, artifact_sha256)`.
+2. Before promotion (`memory_promote`), Meko `knowledgebase_search` retrieves the supporting clause and verifies deterministically that it comes from the bound active `document_id` (never a promoted memory), appears verbatim in the SHA-256-verified artifact, and supports the mapping's canonical supplier and part (treating `rerank_score` as diagnostic). Made-up references, unrelated clauses, hash mismatches, and contradictory versions fail closed.
+3. Fresh independent sessions resolve held-out paraphrases using both the promoted learning and its active bulletin evidence; when a newer effective bulletin `v2` supersedes `v1`, new evaluations and replays fail closed (`backing_bulletin_superseded`) while historical `v1` decisions remain fully reconstructible with their original `v1` clause and SHA-256 hash intact—even across Meko restarts. Interrupted YugabyteDB checkpointed replays freeze `frozen_bulletin_shas` alongside rules and mappings.
 
-**Honest attribution of Meko's role**: Meko provides **governed knowledge reuse across sessions**—durable shared memory, verified operator `memory_promote` gating, immutable SHA-256 artifacts, and cross-agent provenance. We explicitly do **not** claim Meko's semantic reranker alone outperformed deterministic guards: an independent reproducible offline check (`eval-abc --offline-only`) that offers the same approved mappings directly to the same deterministic guards with the Meko retrieval gate bypassed scores the exact same **`49/50`** with the exact same sole miss (`EVAL-020`).
+**Baseline 50-case synthetic evaluation (pre-bulletin legacy baseline preserved)**: Meko provides **governed knowledge reuse across sessions**—durable shared memory, verified operator `memory_promote` gating, immutable SHA-256 artifacts, and cross-agent provenance. We explicitly do **not** claim Meko's semantic reranker alone outperformed deterministic guards: the reproducible baseline offline check (`eval-abc --offline-only`) offering the same approved mappings directly to the same deterministic guards with the Meko retrieval gate bypassed scores the exact same **`49/50`** with the exact same sole miss (`EVAL-020`).
 
-Reproducible evaluation (`eval-abc`, [docs/eval-abc-results.json](docs/eval-abc-results.json)) over **50 held-out synthetic cases** (strictly separated from 6 seed holds with zero held-out tuning):
+Reproducible baseline evaluation (`eval-abc`, [docs/eval-abc-results.json](docs/eval-abc-results.json)) over **50 held-out synthetic cases** (strictly separated from 6 seed holds with zero held-out tuning):
 
 | Arm | Exact Outcome Match | Correct Assisted Resolutions | Unnecessary Holds | False Approvals *(on curated negatives)* | Total Manual Holds | Est. Reviewer Time *(assumption: 3.5 min/hold)* |
 |---|---:|---:|---:|---:|---:|---:|

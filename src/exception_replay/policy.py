@@ -7,6 +7,7 @@ immutable SHA-256-verified, promoted, human-approved, effective revisions contro
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from .models import (
     MappingCandidateEvaluation,
     PolicyEvaluationResult,
     ReturnRequest,
+    SupplierBulletinVersion,
     SupplierExceptionRevision,
 )
 
@@ -789,6 +791,276 @@ _KNOWN_SUPPLIER_TOKENS = (
 
 
 @dataclass(frozen=True)
+class LoadedSupplierBulletin:
+    bulletin: SupplierBulletinVersion
+    artifact_sha256: str
+    artifact_text: str
+    conversation_id: str
+    indexing_completed: bool = True
+
+
+def strip_meko_chunk_headers(chunk_text: str) -> str:
+    """Strip leading Meko Markdown chunker headers ('Document: ...' / 'Section: ...') to get raw clause text."""
+    lines = (chunk_text or "").splitlines()
+    idx = 0
+    while idx < len(lines):
+        s = lines[idx].strip()
+        if not s or s.startswith("Document:") or s.startswith("Section:"):
+            idx += 1
+            continue
+        break
+    return "\n".join(lines[idx:]).strip()
+
+
+def _collapse_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
+def clause_exists_in_artifact(clause_text: str, artifact_text: str) -> bool:
+    """Return True iff the stripped KB clause appears verbatim (modulo whitespace) in the verified artifact."""
+    clause = _collapse_ws(strip_meko_chunk_headers(clause_text))
+    art = _collapse_ws(artifact_text)
+    if not clause or len(clause) < 12 or not art:
+        return False
+    return clause in art
+
+
+def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tuple[bool, str | None, str]:
+    """Deterministically verify that a retrieved bulletin clause supports the mapping's supplier and part."""
+    clause = strip_meko_chunk_headers(clause_text)
+    if not clause or len(clause) < 12:
+        return False, "unrelated_bulletin_clause", "Retrieved bulletin clause is empty or too short to support mapping."
+
+    norm_clause = normalize_phrase(clause)
+    clause_tokens = set(norm_clause.split())
+    canon_sup_id = mapping.canonical_supplier_id.strip().upper()
+    canon_sku = mapping.canonical_sku.strip().upper()
+
+    # 1. Clause must reference the canonical supplier (by ID, name, or declared alias)
+    allowed_sup_cues = {
+        normalize_phrase(c)
+        for c in [mapping.canonical_supplier_name, mapping.canonical_supplier_id, *mapping.supplier_aliases]
+        if c and c.strip()
+    }
+    first_word = (normalize_phrase(mapping.canonical_supplier_name).split() or [""])[0]
+    if first_word:
+        allowed_sup_cues.add(first_word)
+
+    explicit_sup_ids = set(re.findall(r"\bSUP-[A-Z0-9-]+\b", clause.upper()))
+    if explicit_sup_ids and canon_sup_id not in explicit_sup_ids:
+        return (
+            False,
+            "unrelated_bulletin_clause",
+            f"Bulletin clause cites supplier ID(s) {sorted(explicit_sup_ids)}, not canonical '{canon_sup_id}'.",
+        )
+
+    has_supplier = False
+    for cue in allowed_sup_cues:
+        if not cue:
+            continue
+        if (" " in cue and cue in norm_clause) or (cue in clause_tokens) or (len(cue) >= 5 and cue in norm_clause):
+            has_supplier = True
+            break
+    if not has_supplier:
+        return (
+            False,
+            "unrelated_bulletin_clause",
+            f"Bulletin clause does not name supplier {mapping.canonical_supplier_name} ({canon_sup_id}).",
+        )
+
+    # 2. Clause must explicitly support the canonical SKU or (part number + required qualifier)
+    has_canon_sku = bool(canon_sku and canon_sku in clause.upper())
+    canon_nums = _extract_part_numbers(canon_sku)
+    clause_nums = _extract_part_numbers(clause)
+    has_part_num = bool(canon_nums and (canon_nums & clause_nums))
+
+    has_req_qual = True
+    if mapping.required_qualifiers:
+        has_req_qual = any(
+            (normalize_phrase(q) in norm_clause if " " in normalize_phrase(q) else (normalize_phrase(q) in clause_tokens or (len(normalize_phrase(q)) >= 4 and normalize_phrase(q) in norm_clause)))
+            for q in mapping.required_qualifiers
+            if normalize_phrase(q)
+        )
+
+    if not (has_canon_sku or (has_part_num and has_req_qual)):
+        return (
+            False,
+            "unrelated_bulletin_clause",
+            f"Bulletin clause does not cite canonical SKU '{canon_sku}' or matching part/qualifier evidence.",
+        )
+
+    return True, None, f"Verified bulletin clause supports {canon_sup_id} / {canon_sku}."
+
+
+def find_contradictory_bulletin_keys(
+    bulletins: Iterable[LoadedSupplierBulletin],
+) -> set[tuple[str, int]]:
+    hashes_by_key: dict[tuple[str, int], set[str]] = defaultdict(set)
+    fingerprints: dict[tuple[str, int], set[tuple[object, ...]]] = defaultdict(set)
+    for item in bulletins:
+        b = item.bulletin
+        key = (b.bulletin_id.strip().upper(), int(b.version))
+        hashes_by_key[key].add(item.artifact_sha256.strip().lower())
+        fingerprints[key].add(
+            (
+                b.document_id.strip(),
+                b.supplier_id.strip().upper(),
+                b.sku.strip().upper(),
+                b.effective_from,
+                b.effective_until,
+                b.artifact_sha256.strip().lower(),
+            )
+        )
+    return {k for k in hashes_by_key if len(hashes_by_key[k]) > 1 or len(fingerprints[k]) > 1}
+
+
+def effective_governing_bulletins(
+    bulletins: Iterable[LoadedSupplierBulletin],
+    *,
+    evaluated_at: str | None = None,
+) -> dict[str, LoadedSupplierBulletin]:
+    """Return the highest-version effective, verified, non-contradictory bulletin per bulletin_id."""
+    eval_dt = _parse_iso(evaluated_at) or datetime.now(timezone.utc)
+    blist = list(bulletins)
+    contradictory = find_contradictory_bulletin_keys(blist)
+    governing: dict[str, LoadedSupplierBulletin] = {}
+    for item in blist:
+        b = item.bulletin
+        bid = b.bulletin_id.strip().upper()
+        if (bid, int(b.version)) in contradictory:
+            continue
+        if not item.indexing_completed or not b.document_id.strip():
+            continue
+        if item.artifact_sha256.strip().lower() != b.artifact_sha256.strip().lower():
+            continue
+        eff_from = _parse_iso(b.effective_from)
+        if eff_from is not None and eval_dt < eff_from:
+            continue
+        prev = governing.get(bid)
+        if prev is None or int(b.version) > int(prev.bulletin.version):
+            governing[bid] = item
+    return governing
+
+
+def verify_mapping_bulletin_evidence(
+    mapping: IntakeAliasMapping,
+    loaded_bulletins: Iterable[LoadedSupplierBulletin],
+    *,
+    evaluated_at: str,
+    require_bulletin: bool = False,
+) -> tuple[bool, str | None, str]:
+    """Verify a mapping's bound Meko KB supplier bulletin version, SHA-256 artifact, and clause."""
+    bid_raw = (mapping.evidence_bulletin_id or "").strip()
+    bver = mapping.evidence_bulletin_version
+    if not bid_raw or bver is None:
+        if require_bulletin:
+            return (
+                False,
+                "missing_verified_bulletin_evidence",
+                "Approved learning requires a verified Meko KB supplier bulletin ID and version.",
+            )
+        return True, None, "Legacy mapping without bulletin binding (baseline compatibility)."
+
+    bid = bid_raw.upper()
+    blist = list(loaded_bulletins)
+    eval_dt = _parse_iso(evaluated_at) or datetime.now(timezone.utc)
+    contradictory = find_contradictory_bulletin_keys(blist)
+
+    # Check if the cited version OR any effective version >= cited version has contradictory duplicates
+    for item in blist:
+        b = item.bulletin
+        if b.bulletin_id.strip().upper() != bid:
+            continue
+        eff_from = _parse_iso(b.effective_from)
+        is_eff = eff_from is None or eval_dt >= eff_from
+        if (bid, int(b.version)) in contradictory and (int(b.version) == int(bver) or (is_eff and int(b.version) > int(bver))):
+            return (
+                False,
+                "contradictory_duplicate_bulletin",
+                f"Contradictory duplicate artifacts exist for supplier bulletin {bid} v{b.version}; holding fail-closed.",
+            )
+
+    matched = next(
+        (
+            item
+            for item in blist
+            if item.bulletin.bulletin_id.strip().upper() == bid and int(item.bulletin.version) == int(bver)
+        ),
+        None,
+    )
+    if matched is None:
+        return (
+            False,
+            "missing_verified_bulletin_evidence",
+            f"Supplier bulletin {bid} v{bver} was not found in active Meko KB bulletins.",
+        )
+
+    b = matched.bulletin
+    if not matched.indexing_completed or not b.document_id.strip():
+        return (
+            False,
+            "missing_verified_bulletin_evidence",
+            f"Supplier bulletin {bid} v{bver} has not completed Meko KB indexing.",
+        )
+
+    # Verify bound document_id and cryptographic SHA-256 against actual artifact text bytes
+    expected_sha = (mapping.evidence_artifact_sha256 or "").strip().lower()
+    actual_sha = hashlib.sha256(matched.artifact_text.encode("utf-8")).hexdigest().lower()
+    if (
+        not expected_sha
+        or expected_sha != matched.artifact_sha256.strip().lower()
+        or expected_sha != b.artifact_sha256.strip().lower()
+        or expected_sha != actual_sha
+        or (mapping.evidence_document_id or "").strip() != b.document_id.strip()
+    ):
+        return (
+            False,
+            "bulletin_artifact_hash_mismatch",
+            f"Supplier bulletin {bid} v{bver} failed SHA-256 or KB document_id binding check.",
+        )
+
+    eff_from = _parse_iso(b.effective_from)
+    if eff_from is not None and eval_dt < eff_from:
+        return (
+            False,
+            "bulletin_not_yet_effective",
+            f"Supplier bulletin {bid} v{bver} is not effective until {b.effective_from}.",
+        )
+    eff_until = _parse_iso(b.effective_until)
+    if eff_until is not None and eval_dt > eff_until:
+        return (
+            False,
+            "bulletin_expired",
+            f"Supplier bulletin {bid} v{bver} expired on {b.effective_until}.",
+        )
+
+    # Supersession check: if a higher effective governing version exists, fail closed!
+    governing = effective_governing_bulletins(blist, evaluated_at=evaluated_at)
+    gov = governing.get(bid)
+    if gov is None or int(gov.bulletin.version) > int(bver):
+        newer = f"v{gov.bulletin.version}" if gov is not None else "newer version"
+        return (
+            False,
+            "backing_bulletin_superseded",
+            f"Backing supplier bulletin {bid} v{bver} was superseded by {newer} (effective {gov.bulletin.effective_from if gov else 'now'}); re-review required.",
+        )
+
+    # Verify the cited clause verbatim in the SHA-256 artifact AND semantically supporting supplier + part
+    clause = mapping.evidence_clause_excerpt or ""
+    if not clause_exists_in_artifact(clause, matched.artifact_text):
+        return (
+            False,
+            "unrelated_bulletin_clause",
+            f"Cited clause does not appear verbatim in SHA-verified bulletin {bid} v{bver}.",
+        )
+    sup_ok, sup_code, sup_detail = clause_supports_mapping(clause, mapping)
+    if not sup_ok:
+        return False, sup_code or "unrelated_bulletin_clause", sup_detail
+
+    return True, None, f"Verified active bulletin {bid} v{bver} (doc={b.document_id}, sha={expected_sha[:12]}...)."
+
+
+@dataclass(frozen=True)
 class LoadedAliasMapping:
     mapping: IntakeAliasMapping
     artifact_sha256: str
@@ -1053,6 +1325,8 @@ def resolve_intake_learning(
     evaluated_at: str,
     mode: str = "meko_semantic",  # "meko_semantic" | "exact_normalized" | "disabled"
     min_meko_score: float = MEKO_LEARNING_MIN_SCORE,
+    loaded_bulletins: list[LoadedSupplierBulletin] | None = None,
+    require_verified_bulletin: bool = False,
 ) -> tuple[ReturnRequest, LearningResolutionResult]:
     """Interpret an unresolved messy ReturnRequest using governed mappings.
 
@@ -1342,6 +1616,38 @@ def resolve_intake_learning(
             )
             continue
 
+        # H2. Verified Meko KB supplier bulletin evidence & supersession check
+        if m.evidence_bulletin_id or require_verified_bulletin:
+            bul_ok, bul_code, bul_detail = verify_mapping_bulletin_evidence(
+                m,
+                loaded_bulletins or [],
+                evaluated_at=evaluated_at,
+                require_bulletin=require_verified_bulletin,
+            )
+            if not bul_ok:
+                if _raw_targets_mapping(item):
+                    blocked_trust_failures.append((item, bul_code or "missing_verified_bulletin_evidence", bul_detail))
+                candidates.append(
+                    MappingCandidateEvaluation(
+                        mapping_id=m.mapping_id,
+                        revision=m.revision,
+                        source_phrase=m.source_phrase,
+                        warehouse_scope=m.warehouse_scope,
+                        canonical_supplier_id=m.canonical_supplier_id,
+                        canonical_sku=m.canonical_sku,
+                        approval_status=m.approval_status,
+                        promoted=item.promoted,
+                        supplier_evidence_ref=m.supplier_evidence_ref,
+                        artifact_sha256=item.artifact_sha256,
+                        memory_id=item.memory_id,
+                        meko_search_score=item.meko_search_score,
+                        matched=False,
+                        rejection_code=bul_code or "missing_verified_bulletin_evidence",
+                        rejection_detail=bul_detail,
+                    )
+                )
+                continue
+
         # I. Match check (Arm A exact normalized vs Arm C Meko semantic + safety guards)
         if mode == "exact_normalized":
             exact_targets = {
@@ -1520,11 +1826,26 @@ def resolve_intake_learning(
             applied_approved_by=m.approved_by,
             applied_supplier_evidence_ref=m.supplier_evidence_ref,
             applied_meko_score=win.meko_search_score,
+            applied_evidence_bulletin_id=m.evidence_bulletin_id,
+            applied_evidence_bulletin_version=m.evidence_bulletin_version,
+            applied_evidence_document_id=m.evidence_document_id,
+            applied_evidence_artifact_sha256=m.evidence_artifact_sha256,
+            applied_evidence_clause_excerpt=m.evidence_clause_excerpt,
+            applied_evidence_kb_score=m.evidence_kb_score,
             candidates=candidates,
         )
 
     # No active mapping matched: pick most informative rejection code for audit clarity
     priority = [
+        "contradictory_duplicate_bulletin",
+        "bulletin_artifact_hash_mismatch",
+        "backing_bulletin_superseded",
+        "unrelated_bulletin_clause",
+        "missing_verified_bulletin_evidence",
+        "bulletin_expired",
+        "bulletin_not_yet_effective",
+        "conflicting_structured_identity",
+        "ambiguous_part_numbers",
         "cross_supplier_collision",
         "near_match_qualifier_conflict",
         "near_match_sku_explicit",

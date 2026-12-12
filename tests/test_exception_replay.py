@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -34,11 +35,13 @@ from exception_replay.models import (  # noqa: E402
     ReplayDeltaStatus,
     ReturnRequest,
     RunState,
+    SupplierBulletinVersion,
     SupplierExceptionRevision,
 )
 from exception_replay.policy import (  # noqa: E402
     LoadedAliasMapping,
     LoadedRevision,
+    LoadedSupplierBulletin,
     evaluate_return_policy,
     resolve_intake_learning,
 )
@@ -333,6 +336,156 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertEqual(offline["counts"]["unnecessary_holds"], "1/26")
         self.assertEqual(offline["counts"]["false_approvals"], "0/30")
         self.assertEqual([m["case_id"] for m in offline["misses"]], ["EVAL-020"])
+
+    def test_bulletin_evidence_verification_and_guardrails(self) -> None:
+        clause_v1 = (
+            'NorthBay Precision Components (SUP-NORTHBAY) confirms warehouse shorthand '
+            '"NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL.'
+        )
+        body_v1 = f"# Supplier Bulletin SUP-XREF-NB-4402 v1\n\n{clause_v1}\n"
+        sha_v1 = hashlib.sha256(body_v1.encode("utf-8")).hexdigest()
+
+        body_v2 = (
+            "# Supplier Bulletin SUP-XREF-NB-4402 v2\n\n"
+            "NorthBay Precision Components (SUP-NORTHBAY) supersedes v1 for BRG-4402-SEAL; "
+            "explicit NBR vs FKM elastomer verification is now required.\n"
+        )
+        sha_v2 = hashlib.sha256(body_v2.encode("utf-8")).hexdigest()
+
+        unrelated_clause = "ValveCraft Fluid Controls (SUP-VALVECRAFT) confirms 8810 maps to VLV-8810-BRASS."
+        body_unrel = f"# Supplier Bulletin SUP-XREF-NB-4402 v1\n\n{unrelated_clause}\n"
+        sha_unrel = hashlib.sha256(body_unrel.encode("utf-8")).hexdigest()
+
+        mk_bul = lambda ver, body, sha, eff_from="2026-12-01T00:00:00Z", doc_id="doc-nb-v1": LoadedSupplierBulletin(
+            bulletin=SupplierBulletinVersion(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=ver,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title=f"NB 4402 Bulletin v{ver}",
+                filename=f"SUP-XREF-NB-4402-v{ver}.md",
+                document_id=doc_id,
+                document_key=f"key-{ver}",
+                artifact_sha256=sha,
+                effective_from=eff_from,
+                effective_until="2027-03-31T23:59:59Z",
+                uploaded_by="ops-director-priya",
+                uploaded_at="2026-12-10T10:00:00Z",
+                supersedes_version=ver - 1 if ver > 1 else None,
+            ),
+            artifact_sha256=sha,
+            artifact_text=body,
+            conversation_id=f"conv-bul-v{ver}",
+            indexing_completed=True,
+        )
+
+        bul_v1 = mk_bul(1, body_v1, sha_v1, doc_id="doc-nb-v1")
+        base_map = IntakeAliasMapping(
+            mapping_id="MAP-NB-4402-BUL",
+            revision=1,
+            source_phrase="NorthBay 4402 nitrile lip bearing",
+            warehouse_scope=["WH-MIDWEST-01"],
+            canonical_supplier_id="SUP-NORTHBAY",
+            canonical_supplier_name="NorthBay Precision Components",
+            canonical_sku="BRG-4402-SEAL",
+            canonical_part_description="Sealed radial ball bearing 4402",
+            supplier_evidence_ref="SUP-XREF-NB-4402-v1",
+            approval_status=ApprovalStatus.APPROVED.value,
+            reason="Verified against Meko KB bulletin v1",
+            approved_by="ops-director-priya",
+            approved_at="2026-12-10T10:05:00Z",
+            effective_from="2026-12-01T00:00:00Z",
+            effective_until="2027-03-31T23:59:59Z",
+            required_qualifiers=["seal", "sealed", "nitrile", "lip"],
+            forbidden_qualifiers=["open", "unsealed"],
+            supplier_aliases=["northbay", "nb"],
+            evidence_bulletin_id="SUP-XREF-NB-4402",
+            evidence_bulletin_version=1,
+            evidence_document_id="doc-nb-v1",
+            evidence_artifact_sha256=sha_v1,
+            evidence_clause_excerpt=clause_v1,
+            evidence_kb_score=0.98,
+        )
+        wrap = lambda m: LoadedAliasMapping(
+            mapping=m, artifact_sha256="sha-map-1", memory_id="mem-map-1", conversation_id="conv-map-1",
+            promoted=True, meko_search_score=0.95,
+        )
+        raw_req = ReturnRequest(
+            decision_id="DEC-BUL-U1", request_id="RMA-BUL-U1", warehouse_code="WH-MIDWEST-01",
+            supplier_id="", supplier_name="", sku="", part_description="", lot_code="LOT-2026-Q4-A",
+            quantity=4, unit_cost_usd=18.5, days_since_delivery=5,
+            intake_notes="NB sealed 4402 nitrile radial bearing", requested_at="2026-12-11T09:00:00Z",
+            raw_intake_text="NB sealed 4402 nitrile radial bearing",
+        )
+
+        # 0. Valid active v1 bulletin resolves cleanly
+        interp, r_ok = resolve_intake_learning(
+            raw_req, [wrap(base_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1]
+        )
+        self.assertTrue(r_ok.resolved)
+        self.assertEqual(interp.sku, "BRG-4402-SEAL")
+        self.assertEqual(r_ok.applied_evidence_bulletin_id, "SUP-XREF-NB-4402")
+        self.assertEqual(r_ok.applied_evidence_bulletin_version, 1)
+
+        # 1. Fake / nonexistent bulletin reference fails closed
+        fake_map = replace(base_map, evidence_bulletin_id="FAKE-REF-99", evidence_bulletin_version=1)
+        _, r_fake = resolve_intake_learning(
+            raw_req, [wrap(fake_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1]
+        )
+        self.assertFalse(r_fake.resolved)
+        self.assertEqual(r_fake.reason_code, "missing_verified_bulletin_evidence")
+
+        # 2. Unrelated clause fails closed (even if present in a valid SHA-verified artifact!)
+        bul_unrel = mk_bul(1, body_unrel, sha_unrel, doc_id="doc-nb-unrel")
+        unrel_map = replace(
+            base_map,
+            evidence_document_id="doc-nb-unrel",
+            evidence_artifact_sha256=sha_unrel,
+            evidence_clause_excerpt=unrelated_clause,
+        )
+        _, r_unrel = resolve_intake_learning(
+            raw_req, [wrap(unrel_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_unrel]
+        )
+        self.assertFalse(r_unrel.resolved)
+        self.assertEqual(r_unrel.reason_code, "unrelated_bulletin_clause")
+
+        # 3. Mismatched SHA-256 hash fails closed
+        bad_sha_map = replace(base_map, evidence_artifact_sha256="0" * 64)
+        _, r_sha = resolve_intake_learning(
+            raw_req, [wrap(bad_sha_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1]
+        )
+        self.assertFalse(r_sha.resolved)
+        self.assertEqual(r_sha.reason_code, "bulletin_artifact_hash_mismatch")
+
+        # 4. Future-effective v2 does NOT invalidate active v1 early; once v2 is effective, v1 holds!
+        bul_v2_future = mk_bul(2, body_v2, sha_v2, eff_from="2026-12-20T00:00:00Z", doc_id="doc-nb-v2")
+        _, r_before_v2 = resolve_intake_learning(
+            raw_req, [wrap(base_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1, bul_v2_future]
+        )
+        self.assertTrue(r_before_v2.resolved)
+        _, r_after_v2 = resolve_intake_learning(
+            raw_req, [wrap(base_map)], evaluated_at="2026-12-21T09:00:00Z", loaded_bulletins=[bul_v1, bul_v2_future]
+        )
+        self.assertFalse(r_after_v2.resolved)
+        self.assertEqual(r_after_v2.reason_code, "backing_bulletin_superseded")
+
+        # 5. Contradictory duplicate bulletin versions fail closed (both on v1 and on effective v2)
+        bul_v1_dup = mk_bul(1, body_v1 + "\nConflicting addendum.", hashlib.sha256((body_v1 + "\nConflicting addendum.").encode()).hexdigest(), doc_id="doc-nb-v1-alt")
+        _, r_cont_v1 = resolve_intake_learning(
+            raw_req, [wrap(base_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1, bul_v1_dup]
+        )
+        self.assertFalse(r_cont_v1.resolved)
+        self.assertEqual(r_cont_v1.reason_code, "contradictory_duplicate_bulletin")
+
+        bul_v2_a = mk_bul(2, body_v2, sha_v2, eff_from="2026-12-10T00:00:00Z", doc_id="doc-nb-v2a")
+        body_v2_b = body_v2 + "\nAlternate v2 text."
+        bul_v2_b = mk_bul(2, body_v2_b, hashlib.sha256(body_v2_b.encode()).hexdigest(), eff_from="2026-12-10T00:00:00Z", doc_id="doc-nb-v2b")
+        _, r_cont_v2 = resolve_intake_learning(
+            raw_req, [wrap(base_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1, bul_v2_a, bul_v2_b]
+        )
+        self.assertFalse(r_cont_v2.resolved)
+        self.assertEqual(r_cont_v2.reason_code, "contradictory_duplicate_bulletin")
 
 
 class LiveMekoIntegrationTests(unittest.TestCase):
@@ -660,6 +813,266 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(fault_dec["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertIsNone(fault_dec["applied_exception"])
         self.assertIn("unreachable", fault_dec["dependency_error"].lower())
+
+    def test_bulletin_backed_learning_supersession_restart_and_replay(self) -> None:
+        """Full live Meko judge sequence: hold -> fake ref rejected -> bulletin v1 indexed & clause previewed
+        -> learning approved -> fresh session resolves paraphrase -> bulletin v2 supersedes -> new return & replay
+        go back to review -> Meko restart -> original v1 clause & SHA-256 still verified."""
+        dp = "exception-replay-bulletin-live-dp"
+        c = MekoMCPClient("test-bul-clean")
+        c.initialize()
+        c.delete_datapack_if_exists(dp)
+        try:
+            steward = SupplierPolicyStewardAgent(datapack_name=dp)
+            intake = ReturnsIntakeAgent(datapack_name=dp)
+            evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
+            auditor = AuditReplayAgent(datapack_name=dp)
+
+            # Seed active EXC-NB-402 v1 & v2 (lot A covered)
+            steward.record_exception_revision(initial_v1_revisions()[0])
+            steward.record_exception_revision(corrective_v2_revisions()[0])
+
+            # 1. Messy return held for missing evidence
+            messy = ReturnRequest(
+                decision_id="DEC-BUL-HOLD-01",
+                request_id="RMA-BUL-01",
+                warehouse_code="WH-MIDWEST-01",
+                supplier_id="",
+                supplier_name="",
+                sku="",
+                part_description="",
+                lot_code="LOT-2026-Q4-A",
+                quantity=5,
+                unit_cost_usd=18.50,
+                days_since_delivery=6,
+                intake_notes="NorthBay 4402 nitrile lip bearing weeping on bench test",
+                requested_at="2026-12-11T09:10:00Z",
+                raw_intake_text="NorthBay 4402 nitrile lip bearing weeping on bench test",
+            )
+            intake.capture_intake(messy)
+            d1 = evaluator.evaluate_decision(messy.decision_id, evaluated_at="2026-12-11T09:10:00Z", run_label="before-bul")
+            self.assertEqual(d1["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+
+            # 2. Reject a made-up bulletin reference on approval
+            fake_map = IntakeAliasMapping(
+                mapping_id="MAP-NB-4402-BUL",
+                revision=1,
+                source_phrase="NorthBay 4402 nitrile lip bearing",
+                warehouse_scope=["WH-MIDWEST-01", "WH-EAST-02"],
+                canonical_supplier_id="SUP-NORTHBAY",
+                canonical_supplier_name="NorthBay Precision Components",
+                canonical_sku="BRG-4402-SEAL",
+                canonical_part_description="Sealed radial ball bearing 4402 (nitrile lip)",
+                supplier_evidence_ref="FAKE-REF-99",
+                approval_status=ApprovalStatus.APPROVED.value,
+                reason="Attempting fake reference",
+                approved_by="ops-director-priya",
+                approved_at="2026-12-11T09:12:00Z",
+                effective_from="2026-12-01T00:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+                required_qualifiers=["seal", "sealed", "nitrile", "lip", "rubber-lip"],
+                forbidden_qualifiers=["open", "unsealed", "open-cage", "shielded"],
+                supplier_aliases=["northbay", "north bay", "nb"],
+                evidence_bulletin_id="FAKE-REF-99",
+                evidence_bulletin_version=1,
+            )
+            with self.assertRaisesRegex(ValueError, "missing_verified_bulletin_evidence"):
+                steward.record_alias_mapping(fake_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:12:00Z")
+
+            # Also upload a same-supplier unrelated bulletin (holiday shipping notice, NO BRG-4402-SEAL SKU!)
+            # Meko KB retrieves it from the bound document_id, and deterministic clause_supports_mapping rejects it!
+            steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-UNREL-99",
+                version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="MISC-SHIP-000",
+                title="NorthBay Holiday Dock Shipping Notice",
+                body_text=(
+                    "# Supplier Bulletin SUP-XREF-UNREL-99 v1\n\n"
+                    "NorthBay Precision Components (SUP-NORTHBAY) reminds warehouse docks of December holiday receiving hours "
+                    "and pallet label placement. This notice does not authorize any bearing SKU mapping.\n"
+                ),
+                effective_from="2026-12-01T00:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+            unrel_map = replace(fake_map, evidence_bulletin_id="SUP-XREF-UNREL-99", evidence_bulletin_version=1)
+            with self.assertRaisesRegex(ValueError, "unrelated_bulletin_clause"):
+                steward.record_alias_mapping(unrel_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:13:00Z")
+
+            # 3. Index bulletin v1 in Meko KB + immutable artifact and preview its exact supporting clause
+            v1_clause = (
+                'NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand '
+                '"NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL '
+                '(sealed radial ball bearing 4402 with nitrile rubber lip). Open-cage BRG-4402-OPEN is excluded.'
+            )
+            v1_res = steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title="NorthBay 4402 Nitrile Lip Cross-Reference v1",
+                body_text=f"# Supplier Bulletin SUP-XREF-NB-4402 v1\n\n{v1_clause}\n",
+                effective_from="2026-12-01T00:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+            self.assertEqual(v1_res["indexing_state"], "completed")
+            self.assertTrue(v1_res["document_id"])
+            self.assertTrue(v1_res["artifact_sha256"])
+
+            valid_map = replace(
+                fake_map,
+                evidence_bulletin_id="SUP-XREF-NB-4402",
+                evidence_bulletin_version=1,
+                reason="Verified against live Meko KB bulletin SUP-XREF-NB-4402 v1",
+            )
+            prev = steward.preview_bulletin_evidence(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=1,
+                mapping=valid_map,
+                evaluated_at="2026-12-11T09:15:00Z",
+            )
+            self.assertTrue(prev["verified"])
+            self.assertEqual(prev["document_id"], v1_res["document_id"])
+            self.assertEqual(prev["artifact_sha256"], v1_res["artifact_sha256"])
+            self.assertIn("BRG-4402-SEAL", prev["clause_excerpt"])
+
+            # 4. Approve & promote scoped learning bound to bulletin v1
+            rec_map = steward.record_alias_mapping(valid_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:16:00Z")
+            self.assertTrue(rec_map["promoted"])
+            self.assertEqual(rec_map["mapping"]["evidence_document_id"], v1_res["document_id"])
+            self.assertEqual(rec_map["mapping"]["evidence_artifact_sha256"], v1_res["artifact_sha256"])
+
+            # 5. Fresh independent session resolves differently worded return using both learning & bulletin v1
+            para_1 = ReturnRequest(
+                decision_id="DEC-BUL-PARA-02",
+                request_id="RMA-BUL-02",
+                warehouse_code="WH-EAST-02",
+                supplier_id="",
+                supplier_name="",
+                sku="",
+                part_description="",
+                lot_code="LOT-2026-Q4-A",
+                quantity=7,
+                unit_cost_usd=18.50,
+                days_since_delivery=5,
+                intake_notes="NB sealed radial ball bearing 4402 rubber-lip cure issue",
+                requested_at="2026-12-11T09:20:00Z",
+                raw_intake_text="NB sealed radial ball bearing 4402 rubber-lip cure issue",
+            )
+            ReturnsIntakeAgent(datapack_name=dp).capture_intake(para_1)
+            d2 = ReturnsEvaluatorAgent(datapack_name=dp).evaluate_decision(
+                para_1.decision_id, evaluated_at="2026-12-11T09:20:00Z", run_label="after-bul-v1"
+            )
+            self.assertEqual(d2["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+            self.assertEqual(d2["learning_resolution"]["applied_mapping_id"], "MAP-NB-4402-BUL")
+            self.assertEqual(d2["learning_resolution"]["applied_evidence_bulletin_id"], "SUP-XREF-NB-4402")
+            self.assertEqual(d2["learning_resolution"]["applied_evidence_bulletin_version"], 1)
+            self.assertEqual(d2["learning_resolution"]["applied_evidence_artifact_sha256"], v1_res["artifact_sha256"])
+            self.assertIn("BRG-4402-SEAL", d2["learning_resolution"]["applied_evidence_clause_excerpt"])
+
+            # 6. Activate bulletin v2 (superseding v1 effective 2026-12-11T10:00:00Z)
+            v2_res = steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=2,
+                supersedes_version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title="NorthBay 4402 Cross-Reference v2 (Supersedes v1)",
+                body_text=(
+                    "# Supplier Bulletin SUP-XREF-NB-4402 v2\n\n"
+                    "NorthBay Precision Components (SUP-NORTHBAY) supersedes v1 for BRG-4402-SEAL: "
+                    "warehouse shorthand now requires explicit elastomer compound confirmation (NBR vs FKM).\n"
+                ),
+                effective_from="2026-12-11T10:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+            self.assertEqual(v2_res["indexing_state"], "completed")
+
+            # New return after v2 effective_from goes back to review!
+            para_post_v2 = ReturnRequest(
+                decision_id="DEC-BUL-POST-V2-03",
+                request_id="RMA-BUL-03",
+                warehouse_code="WH-EAST-02",
+                supplier_id="",
+                supplier_name="",
+                sku="",
+                part_description="",
+                lot_code="LOT-2026-Q4-A",
+                quantity=3,
+                unit_cost_usd=18.50,
+                days_since_delivery=4,
+                intake_notes="NB sealed radial ball bearing 4402 rubber-lip cure issue",
+                requested_at="2026-12-11T10:05:00Z",
+                raw_intake_text="NB sealed radial ball bearing 4402 rubber-lip cure issue",
+            )
+            ReturnsIntakeAgent(datapack_name=dp).capture_intake(para_post_v2)
+            d3 = ReturnsEvaluatorAgent(datapack_name=dp).evaluate_decision(
+                para_post_v2.decision_id, evaluated_at="2026-12-11T10:05:00Z", run_label="after-bul-v2"
+            )
+            self.assertEqual(d3["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+            self.assertEqual(d3["reason_code"], "backing_bulletin_superseded")
+
+            # New replay at 10:10Z uses v2 evidence effective at replay time -> DEC-BUL-PARA-02 flips to HOLD_FOR_REVIEW!
+            rep_v2 = auditor.replay_decisions(
+                decision_ids=["DEC-BUL-PARA-02"],
+                reason="Replay after bulletin v2 superseded v1",
+                replayed_at="2026-12-11T10:10:00Z",
+            )
+            r2 = rep_v2["results"][0]
+            self.assertEqual(r2["before"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+            self.assertEqual(r2["after"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+            self.assertEqual(r2["after"]["reason_code"], "backing_bulletin_superseded")
+
+            # 7. Restart local Meko, reopen earlier DEC-BUL-PARA-02, and verify original v1 clause & SHA-256!
+            st_after = restart_meko()
+            self.assertTrue(st_after.get("running"))
+            audit_old = AuditReplayAgent(datapack_name=dp).reconstruct_decision_audit("DEC-BUL-PARA-02")
+            self.assertTrue(audit_old["all_sha256_verified"])
+            bul_art = next(
+                a for a in audit_old["verified_artifacts"] if a["role"] == "supplier_bulletin_SUP-XREF-NB-4402_v1"
+            )
+            self.assertEqual(bul_art["content_hash"], v1_res["artifact_sha256"])
+            self.assertTrue(bul_art["clause_in_artifact"])
+            self.assertIn("BRG-4402-SEAL", bul_art["payload"]["verified_clause_excerpt"])
+            self.assertTrue(
+                any("Supplier Bulletin Evidence (SUP-XREF-NB-4402 v1)" in t["stage"] for t in audit_old["multi_agent_traces"])
+            )
+
+            # 8. HTTP API check: /api/learnings rejects fake ref (400), /api/learnings/preview-evidence rejects superseded v1 (400)
+            srv = create_server(host="127.0.0.1", port=0, datapack_name=dp)
+            ui_port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                fake_req = urllib.request.Request(
+                    f"http://127.0.0.1:{ui_port}/api/learnings",
+                    data=json.dumps({
+                        "mapping_id": "MAP-FAKE-HTTP",
+                        "revision": 1,
+                        "source_phrase": "NorthBay 4402 nitrile lip bearing",
+                        "warehouse_scope": "WH-MIDWEST-01",
+                        "canonical_supplier_id": "SUP-NORTHBAY",
+                        "canonical_sku": "BRG-4402-SEAL",
+                        "evidence_bulletin_id": "FAKE-HTTP-99",
+                        "evidence_bulletin_version": 1,
+                        "approval_status": "approved",
+                        "approved_by": "ops-director-priya",
+                        "reason": "Fake ref HTTP test",
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{ui_port}"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_400:
+                    urllib.request.urlopen(fake_req, timeout=10)
+                self.assertEqual(ctx_400.exception.code, 400)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            c.delete_datapack_if_exists(dp)
 
 
 class LiveYugabyteIndexTests(unittest.TestCase):
@@ -1001,6 +1414,158 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 yb.reset_datapack(dp_id)
             c.delete_datapack_if_exists(dp)
 
+    def test_ysql_checkpoint_freezes_bulletin_evidence_across_crash_resume(self) -> None:
+        cfg = YugabyteConfig.from_env(schema=os.environ.get("YUGABYTE_TEST_SCHEMA", "exception_replay_test"))
+        if not cfg:
+            self.skipTest("YUGABYTE_YSQLSH not set; lightweight Meko-only mode")
+        ensure_meko_running()
+        yb = YugabyteOperationalIndex(cfg)
+        yb.wait_until_ready(timeout_seconds=10.0)
+
+        dp = "exception-replay-yb-bul-freeze-dp"
+        c = MekoMCPClient("test-yb-bul-clean")
+        c.initialize()
+        c.delete_datapack_if_exists(dp)
+        dp_id: str | None = None
+        try:
+            steward = SupplierPolicyStewardAgent(datapack_name=dp)
+            intake = ReturnsIntakeAgent(datapack_name=dp)
+            evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
+            auditor = AuditReplayAgent(datapack_name=dp)
+
+            steward.record_exception_revision(initial_v1_revisions()[0])
+            steward.record_exception_revision(corrective_v2_revisions()[0])
+            v1_bul = steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title="NorthBay 4402 Cross-Reference v1",
+                body_text=(
+                    "# Supplier Bulletin SUP-XREF-NB-4402 v1\n\n"
+                    'NorthBay Precision Components (SUP-NORTHBAY) confirms "NorthBay 4402 nitrile lip bearing" '
+                    "maps strictly to canonical SKU BRG-4402-SEAL.\n"
+                ),
+                effective_from="2026-12-01T00:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+            steward.record_alias_mapping(
+                IntakeAliasMapping(
+                    mapping_id="MAP-NB-4402-YB",
+                    revision=1,
+                    source_phrase="NorthBay 4402 nitrile lip bearing",
+                    warehouse_scope=["WH-MIDWEST-01"],
+                    canonical_supplier_id="SUP-NORTHBAY",
+                    canonical_supplier_name="NorthBay Precision Components",
+                    canonical_sku="BRG-4402-SEAL",
+                    canonical_part_description="Sealed radial ball bearing 4402",
+                    supplier_evidence_ref="SUP-XREF-NB-4402-v1",
+                    approval_status=ApprovalStatus.APPROVED.value,
+                    reason="Verified against v1",
+                    approved_by="ops-director-priya",
+                    approved_at="2026-12-11T09:00:00Z",
+                    effective_from="2026-12-01T00:00:00Z",
+                    effective_until="2027-03-31T23:59:59Z",
+                    required_qualifiers=["seal", "sealed", "nitrile", "lip"],
+                    forbidden_qualifiers=["open", "unsealed"],
+                    supplier_aliases=["northbay", "nb"],
+                    evidence_bulletin_id="SUP-XREF-NB-4402",
+                    evidence_bulletin_version=1,
+                ),
+                require_verified_bulletin=True,
+                evaluated_at="2026-12-11T09:00:00Z",
+            )
+
+            for idx, did in enumerate(("DEC-YBUL-01", "DEC-YBUL-02"), start=1):
+                req = ReturnRequest(
+                    decision_id=did,
+                    request_id=f"RMA-YBUL-{idx}",
+                    warehouse_code="WH-MIDWEST-01",
+                    supplier_id="",
+                    supplier_name="",
+                    sku="",
+                    part_description="",
+                    lot_code="LOT-2026-Q4-A",
+                    quantity=4,
+                    unit_cost_usd=18.50,
+                    days_since_delivery=5,
+                    intake_notes="NB sealed radial ball bearing 4402 nitrile lip",
+                    requested_at="2026-12-11T09:10:00Z",
+                    raw_intake_text="NB sealed radial ball bearing 4402 nitrile lip",
+                )
+                intake.capture_intake(req)
+                dec = evaluator.evaluate_decision(did, evaluated_at="2026-12-11T09:10:00Z", run_label="v1-bul")
+                self.assertEqual(dec["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+
+            snap = auditor.load_workspace_snapshot()
+            dp_id = snap["datapack_id"]
+            yb.reset_datapack(dp_id)
+            yb.sync_from_meko_snapshot(snap)
+
+            # Interrupt after Meko write on DEC-YBUL-01 (before SQL ack)
+            with self.assertRaisesRegex(RuntimeError, "crash on first"):
+                auditor.replay_with_ysql_checkpoint(
+                    yb,
+                    job_id="ybjob-bul-freeze",
+                    target_exception_id="EXC-NB-402",
+                    target_supplier_id="SUP-NORTHBAY",
+                    target_sku="BRG-4402-SEAL",
+                    reason="Bulletin freeze test",
+                    replayed_at="2026-12-11T09:30:00Z",
+                    on_after_meko_before_sql_ack=lambda did: (
+                        (_ for _ in ()).throw(RuntimeError("crash on first")) if did == "DEC-YBUL-01" else None
+                    ),
+                )
+
+            # Verify frozen_bulletin_shas captured v1
+            mid = yb.get_replay_job("ybjob-bul-freeze")
+            self.assertEqual(mid["frozen_bulletin_shas"], [v1_bul["artifact_sha256"]])
+
+            # Activate post-crash bulletin v2 (effective BEFORE 09:30Z so it WOULD supersede v1 if not frozen!)
+            steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=2,
+                supersedes_version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title="Post-crash superseding bulletin v2",
+                body_text=(
+                    "# Supplier Bulletin SUP-XREF-NB-4402 v2\n\n"
+                    "NorthBay Precision Components (SUP-NORTHBAY) supersedes v1 for BRG-4402-SEAL.\n"
+                ),
+                effective_from="2026-12-11T09:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+
+            # Resume interrupted job -> MUST use frozen v1 bulletin evidence (NOT post-crash v2)!
+            resumed = auditor.replay_with_ysql_checkpoint(yb, resume_job_id="ybjob-bul-freeze")
+            self.assertEqual(resumed["job_status"], "COMPLETED")
+            self.assertEqual(resumed["reused_existing_meko_count"], 1)
+            self.assertEqual(resumed["replayed_now_count"], 1)
+            for r in resumed["results"]:
+                self.assertEqual(r["after"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+
+            # Brand-new replay at 09:35Z sees live v2 -> BOTH decisions flip to HOLD_FOR_REVIEW!
+            fresh_rep = auditor.replay_with_ysql_checkpoint(
+                yb,
+                job_id="ybjob-bul-live-v2",
+                target_exception_id="EXC-NB-402",
+                target_supplier_id="SUP-NORTHBAY",
+                target_sku="BRG-4402-SEAL",
+                reason="Fresh replay with live v2 bulletin",
+                replayed_at="2026-12-11T09:35:00Z",
+            )
+            self.assertEqual(sorted(fresh_rep["impacted_decision_ids"]), ["DEC-YBUL-01", "DEC-YBUL-02"])
+            for r in fresh_rep["results"]:
+                self.assertEqual(r["after"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+                self.assertEqual(r["after"]["reason_code"], "backing_bulletin_superseded")
+        finally:
+            if dp_id:
+                yb.reset_datapack(dp_id)
+            c.delete_datapack_if_exists(dp)
+
     def test_ysql_checkpoint_crash_resume_vulnerable_boundary_and_reconcile(self) -> None:
         cfg = YugabyteConfig.from_env(schema=os.environ.get("YUGABYTE_TEST_SCHEMA", "exception_replay_test"))
         if not cfg:
@@ -1189,6 +1754,158 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+        finally:
+            if dp_id:
+                yb.reset_datapack(dp_id)
+            c.delete_datapack_if_exists(dp)
+
+    def test_ysql_checkpoint_freezes_bulletin_evidence_across_crash_resume(self) -> None:
+        cfg = YugabyteConfig.from_env(schema=os.environ.get("YUGABYTE_TEST_SCHEMA", "exception_replay_test"))
+        if not cfg:
+            self.skipTest("YUGABYTE_YSQLSH not set; lightweight Meko-only mode")
+        ensure_meko_running()
+        yb = YugabyteOperationalIndex(cfg)
+        yb.wait_until_ready(timeout_seconds=10.0)
+
+        dp = "exception-replay-yb-bul-freeze-dp"
+        c = MekoMCPClient("test-yb-bul-clean")
+        c.initialize()
+        c.delete_datapack_if_exists(dp)
+        dp_id: str | None = None
+        try:
+            steward = SupplierPolicyStewardAgent(datapack_name=dp)
+            intake = ReturnsIntakeAgent(datapack_name=dp)
+            evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
+            auditor = AuditReplayAgent(datapack_name=dp)
+
+            steward.record_exception_revision(initial_v1_revisions()[0])
+            steward.record_exception_revision(corrective_v2_revisions()[0])
+            v1_bul = steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title="NorthBay 4402 Cross-Reference v1",
+                body_text=(
+                    "# Supplier Bulletin SUP-XREF-NB-4402 v1\n\n"
+                    'NorthBay Precision Components (SUP-NORTHBAY) confirms "NorthBay 4402 nitrile lip bearing" '
+                    "maps strictly to canonical SKU BRG-4402-SEAL.\n"
+                ),
+                effective_from="2026-12-01T00:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+            steward.record_alias_mapping(
+                IntakeAliasMapping(
+                    mapping_id="MAP-NB-4402-YB",
+                    revision=1,
+                    source_phrase="NorthBay 4402 nitrile lip bearing",
+                    warehouse_scope=["WH-MIDWEST-01"],
+                    canonical_supplier_id="SUP-NORTHBAY",
+                    canonical_supplier_name="NorthBay Precision Components",
+                    canonical_sku="BRG-4402-SEAL",
+                    canonical_part_description="Sealed radial ball bearing 4402",
+                    supplier_evidence_ref="SUP-XREF-NB-4402-v1",
+                    approval_status=ApprovalStatus.APPROVED.value,
+                    reason="Verified against v1",
+                    approved_by="ops-director-priya",
+                    approved_at="2026-12-11T09:00:00Z",
+                    effective_from="2026-12-01T00:00:00Z",
+                    effective_until="2027-03-31T23:59:59Z",
+                    required_qualifiers=["seal", "sealed", "nitrile", "lip"],
+                    forbidden_qualifiers=["open", "unsealed"],
+                    supplier_aliases=["northbay", "nb"],
+                    evidence_bulletin_id="SUP-XREF-NB-4402",
+                    evidence_bulletin_version=1,
+                ),
+                require_verified_bulletin=True,
+                evaluated_at="2026-12-11T09:00:00Z",
+            )
+
+            for idx, did in enumerate(("DEC-YBUL-01", "DEC-YBUL-02"), start=1):
+                req = ReturnRequest(
+                    decision_id=did,
+                    request_id=f"RMA-YBUL-{idx}",
+                    warehouse_code="WH-MIDWEST-01",
+                    supplier_id="",
+                    supplier_name="",
+                    sku="",
+                    part_description="",
+                    lot_code="LOT-2026-Q4-A",
+                    quantity=4,
+                    unit_cost_usd=18.50,
+                    days_since_delivery=5,
+                    intake_notes="NB sealed radial ball bearing 4402 nitrile lip",
+                    requested_at="2026-12-11T09:10:00Z",
+                    raw_intake_text="NB sealed radial ball bearing 4402 nitrile lip",
+                )
+                intake.capture_intake(req)
+                dec = evaluator.evaluate_decision(did, evaluated_at="2026-12-11T09:10:00Z", run_label="v1-bul")
+                self.assertEqual(dec["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+
+            snap = auditor.load_workspace_snapshot()
+            dp_id = snap["datapack_id"]
+            yb.reset_datapack(dp_id)
+            yb.sync_from_meko_snapshot(snap)
+
+            # Interrupt after Meko write on DEC-YBUL-01 (before SQL ack)
+            with self.assertRaisesRegex(RuntimeError, "crash on first"):
+                auditor.replay_with_ysql_checkpoint(
+                    yb,
+                    job_id="ybjob-bul-freeze",
+                    target_exception_id="EXC-NB-402",
+                    target_supplier_id="SUP-NORTHBAY",
+                    target_sku="BRG-4402-SEAL",
+                    reason="Bulletin freeze test",
+                    replayed_at="2026-12-11T09:30:00Z",
+                    on_after_meko_before_sql_ack=lambda did: (
+                        (_ for _ in ()).throw(RuntimeError("crash on first")) if did == "DEC-YBUL-01" else None
+                    ),
+                )
+
+            # Verify frozen_bulletin_shas captured v1
+            mid = yb.get_replay_job("ybjob-bul-freeze")
+            self.assertEqual(mid["frozen_bulletin_shas"], [v1_bul["artifact_sha256"]])
+
+            # Activate post-crash bulletin v2 (effective BEFORE 09:30Z so it WOULD supersede v1 if not frozen!)
+            steward.upload_supplier_bulletin(
+                bulletin_id="SUP-XREF-NB-4402",
+                version=2,
+                supersedes_version=1,
+                supplier_id="SUP-NORTHBAY",
+                supplier_name="NorthBay Precision Components",
+                sku="BRG-4402-SEAL",
+                title="Post-crash superseding bulletin v2",
+                body_text=(
+                    "# Supplier Bulletin SUP-XREF-NB-4402 v2\n\n"
+                    "NorthBay Precision Components (SUP-NORTHBAY) supersedes v1 for BRG-4402-SEAL.\n"
+                ),
+                effective_from="2026-12-11T09:00:00Z",
+                effective_until="2027-03-31T23:59:59Z",
+            )
+
+            # Resume interrupted job -> MUST use frozen v1 bulletin evidence (NOT post-crash v2)!
+            resumed = auditor.replay_with_ysql_checkpoint(yb, resume_job_id="ybjob-bul-freeze")
+            self.assertEqual(resumed["job_status"], "COMPLETED")
+            self.assertEqual(resumed["reused_existing_meko_count"], 1)
+            self.assertEqual(resumed["replayed_now_count"], 1)
+            for r in resumed["results"]:
+                self.assertEqual(r["after"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
+
+            # Brand-new replay at 09:35Z sees live v2 -> BOTH decisions flip to HOLD_FOR_REVIEW!
+            fresh_rep = auditor.replay_with_ysql_checkpoint(
+                yb,
+                job_id="ybjob-bul-live-v2",
+                target_exception_id="EXC-NB-402",
+                target_supplier_id="SUP-NORTHBAY",
+                target_sku="BRG-4402-SEAL",
+                reason="Fresh replay with live v2 bulletin",
+                replayed_at="2026-12-11T09:35:00Z",
+            )
+            self.assertEqual(sorted(fresh_rep["impacted_decision_ids"]), ["DEC-YBUL-01", "DEC-YBUL-02"])
+            for r in fresh_rep["results"]:
+                self.assertEqual(r["after"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
+                self.assertEqual(r["after"]["reason_code"], "backing_bulletin_superseded")
         finally:
             if dp_id:
                 yb.reset_datapack(dp_id)

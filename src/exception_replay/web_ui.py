@@ -214,11 +214,71 @@ def validate_return_payload(body: dict[str, Any]) -> ReturnRequest:
     )
 
 
+def validate_bulletin_payload(body: dict[str, Any]) -> dict[str, Any]:
+    bulletin_id = _validate_id(body.get("bulletin_id"), "bulletin_id")
+    supplier_id = _validate_id(body.get("supplier_id"), "supplier_id")
+    sku = _validate_id(body.get("sku"), "sku")
+    uploaded_by = _validate_id(body.get("uploaded_by") or "ops-director-priya", "uploaded_by")
+    try:
+        version = int(body.get("version", 1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("version must be a positive integer.") from exc
+    if version < 1 or version > 1000:
+        raise ValueError("version must be between 1 and 1000.")
+    sup_raw = body.get("supersedes_version")
+    supersedes_version = None
+    if str(sup_raw or "").strip():
+        try:
+            supersedes_version = int(sup_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("supersedes_version must be an integer.") from exc
+        if supersedes_version < 1 or supersedes_version >= version:
+            raise ValueError("supersedes_version must be >= 1 and less than version.")
+    title = str(body.get("title") or f"{bulletin_id} v{version}").strip()[:180]
+    body_text = str(body.get("body_text") or "").strip()
+    if len(body_text) < 20 or len(body_text) > 20000:
+        raise ValueError("body_text must be between 20 and 20000 characters.")
+    eff_from_dt = _parse_iso_strict(str(body.get("effective_from") or "2026-12-01T00:00:00Z"), "effective_from")
+    eff_until_dt = _parse_iso_strict(str(body.get("effective_until") or "2027-03-31T23:59:59Z"), "effective_until")
+    if eff_until_dt < eff_from_dt:
+        raise ValueError("effective_until must be on or after effective_from.")
+    return {
+        "bulletin_id": bulletin_id,
+        "version": version,
+        "supersedes_version": supersedes_version,
+        "supplier_id": supplier_id,
+        "supplier_name": str(body.get("supplier_name") or supplier_id).strip()[:120],
+        "sku": sku,
+        "title": title,
+        "body_text": body_text,
+        "effective_from": eff_from_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "effective_until": eff_until_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "uploaded_by": uploaded_by,
+        "notes": str(body.get("notes") or "").strip()[:300],
+    }
+
+
 def validate_learning_payload(body: dict[str, Any]) -> IntakeAliasMapping:
     mapping_id = _validate_id(body.get("mapping_id"), "mapping_id")
     canonical_supplier_id = _validate_id(body.get("canonical_supplier_id"), "canonical_supplier_id")
     canonical_sku = _validate_id(body.get("canonical_sku"), "canonical_sku")
-    supplier_evidence_ref = _validate_id(body.get("supplier_evidence_ref"), "supplier_evidence_ref")
+    bid_raw = str(body.get("evidence_bulletin_id") or "").strip()
+    evidence_bulletin_id = _validate_id(bid_raw, "evidence_bulletin_id") if bid_raw else None
+    bver_raw = str(body.get("evidence_bulletin_version") or "").strip()
+    evidence_bulletin_version: int | None = None
+    if bver_raw:
+        try:
+            evidence_bulletin_version = int(bver_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("evidence_bulletin_version must be a positive integer.") from exc
+        if evidence_bulletin_version < 1 or evidence_bulletin_version > 1000:
+            raise ValueError("evidence_bulletin_version must be between 1 and 1000.")
+    ref_raw = str(body.get("supplier_evidence_ref") or "").strip()
+    if not ref_raw and evidence_bulletin_id and evidence_bulletin_version is not None:
+        ref_raw = f"{evidence_bulletin_id}-v{evidence_bulletin_version}"
+    supplier_evidence_ref = _validate_id(ref_raw, "supplier_evidence_ref", allow_empty=True)
+    if not supplier_evidence_ref and not evidence_bulletin_id:
+        raise ValueError("evidence_bulletin_id (and version) or supplier_evidence_ref is required.")
     source_phrase = str(body.get("source_phrase") or "").strip()
     if not source_phrase or len(source_phrase) > 240:
         raise ValueError("source_phrase is required (max 240 chars).")
@@ -269,7 +329,7 @@ def validate_learning_payload(body: dict[str, Any]) -> IntakeAliasMapping:
         canonical_supplier_name=str(body.get("canonical_supplier_name") or canonical_supplier_id).strip()[:120],
         canonical_sku=canonical_sku,
         canonical_part_description=str(body.get("canonical_part_description") or "Replacement part").strip()[:160],
-        supplier_evidence_ref=supplier_evidence_ref,
+        supplier_evidence_ref=supplier_evidence_ref or (f"{evidence_bulletin_id}-v{evidence_bulletin_version}" if evidence_bulletin_id and evidence_bulletin_version else ""),
         approval_status=approval_status,
         reason=reason,
         approved_by=approved_by,
@@ -281,6 +341,8 @@ def validate_learning_payload(body: dict[str, Any]) -> IntakeAliasMapping:
         supplier_aliases=_split_list(body.get("supplier_aliases")),
         source_decision_id=src_did,
         supersedes_revision=supersedes_revision,
+        evidence_bulletin_id=evidence_bulletin_id,
+        evidence_bulletin_version=evidence_bulletin_version,
     )
 
 
@@ -561,7 +623,50 @@ UI_HTML = r"""<!doctype html>
         </table>
       </div>
       <div class="card-body" style="border-top:1px solid var(--border)">
-        <h3 style="margin:0 0 10px;font-size:13.5px">Approve &amp; Promote Scoped Intake Learning</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
+          <h3 style="margin:0;font-size:13.5px">Meko KB Supplier Bulletins (Verified Source Evidence)</h3>
+          <div class="actions" id="bulletin-preset-bar">
+            <button type="button" data-bpreset="v1">Preset: Bulletin v1</button>
+            <button type="button" data-bpreset="v2">Preset: Supersede v2</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto;margin-bottom:12px">
+          <table>
+            <thead>
+              <tr>
+                <th>Bulletin / Ver</th>
+                <th>State</th>
+                <th>Supplier &amp; SKU</th>
+                <th>Meko KB Document ID</th>
+                <th>Artifact SHA-256</th>
+              </tr>
+            </thead>
+            <tbody id="bulletins-tbody"></tbody>
+          </table>
+        </div>
+        <form id="bulletin-form" style="margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border)">
+          <div class="form-grid">
+            <label>Bulletin ID <input name="bulletin_id" id="bul-id" value="SUP-XREF-NB-4402" required /></label>
+            <label>Version # <input name="version" id="bul-ver" type="number" value="1" min="1" required /></label>
+            <label>Supersedes Ver # <input name="supersedes_version" id="bul-sup-ver" type="number" value="" /></label>
+            <label>Supplier ID <input name="supplier_id" id="bul-sup-id" value="SUP-NORTHBAY" required /></label>
+            <label>Supplier Name <input name="supplier_name" id="bul-sup-name" value="NorthBay Precision Components" /></label>
+            <label>SKU <input name="sku" id="bul-sku" value="BRG-4402-SEAL" required /></label>
+            <label>Title <input name="title" id="bul-title" value="NorthBay 4402 Nitrile Lip Cross-Reference v1" required /></label>
+            <label>Effective From (ISO UTC) <input name="effective_from" id="bul-from" value="2026-12-01T00:00:00Z" required /></label>
+            <label>Effective Until (ISO UTC) <input name="effective_until" id="bul-until" value="2027-03-31T23:59:59Z" required /></label>
+          </div>
+          <label style="margin-top:8px">Original Supplier Bulletin Text (indexed in Meko KB + SHA-256 artifact)
+            <textarea name="body_text" id="bul-body" rows="3" required># Supplier Bulletin SUP-XREF-NB-4402 v1
+
+NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL (sealed radial ball bearing 4402 with nitrile rubber lip). Open-cage BRG-4402-OPEN is excluded.</textarea>
+          </label>
+          <div style="margin-top:10px">
+            <button type="submit">Index &amp; Activate Bulletin in Meko KB</button>
+          </div>
+        </form>
+
+        <h3 style="margin:0 0 10px;font-size:13.5px">Approve &amp; Promote Scoped Intake Learning (Requires Verified Meko KB Clause)</h3>
         <form id="learning-form">
           <div class="form-grid">
             <label>Mapping ID <input name="mapping_id" value="MAP-NB-4402-WH01" required /></label>
@@ -571,7 +676,8 @@ UI_HTML = r"""<!doctype html>
             <label>Canonical Supplier ID <input name="canonical_supplier_id" value="SUP-NORTHBAY" required /></label>
             <label>Canonical Supplier Name <input name="canonical_supplier_name" value="NorthBay Precision Components" /></label>
             <label>Canonical SKU <input name="canonical_sku" value="BRG-4402-SEAL" required /></label>
-            <label>Supplier Evidence Ref <input name="supplier_evidence_ref" value="SUP-XREF-NB-4402-REV1" required /></label>
+            <label>Evidence Bulletin ID <input name="evidence_bulletin_id" id="learn-bul-id" value="SUP-XREF-NB-4402" required /></label>
+            <label>Evidence Bulletin Version <input name="evidence_bulletin_version" id="learn-bul-ver" type="number" value="1" min="1" required /></label>
             <label>Required Qualifiers <input name="required_qualifiers" value="seal, sealed, nitrile, lip" /></label>
             <label>Forbidden Qualifiers <input name="forbidden_qualifiers" value="open, unsealed, open-cage, shielded" /></label>
             <label>Supplier Aliases <input name="supplier_aliases" value="northbay, north bay, nb" /></label>
@@ -586,8 +692,10 @@ UI_HTML = r"""<!doctype html>
             <label>Effective From (ISO UTC) <input name="effective_from" value="2026-12-01T00:00:00Z" required /></label>
             <label>Effective Until (ISO UTC) <input name="effective_until" value="2027-03-31T23:59:59Z" required /></label>
           </div>
-          <label style="margin-top:10px">Reason <input name="reason" value="Verified against supplier catalog cross-reference after recurring dock hold." required /></label>
-          <div style="margin-top:12px">
+          <label style="margin-top:10px">Reason <input name="reason" value="Verified against Meko KB supplier bulletin cross-reference after recurring dock hold." required /></label>
+          <div id="evidence-preview-box" class="diff-box hidden" style="margin-top:10px"></div>
+          <div class="actions" style="margin-top:12px">
+            <button type="button" id="btn-preview-evidence">Preview Supporting Clause in Meko KB</button>
             <button type="submit" class="primary">Approve &amp; Publish Learning to Meko</button>
           </div>
         </form>
@@ -748,6 +856,7 @@ async function loadSnapshot() {
     renderKpis();
     renderDecisions();
     renderRevisions();
+    renderBulletins();
     renderLearnings();
     if (SELECTED_DECISION) {
       inspectDecision(SELECTED_DECISION);
@@ -850,6 +959,95 @@ function renderRevisions() {
   }).join('');
 }
 
+function renderBulletins() {
+  const tbody = document.getElementById('bulletins-tbody');
+  if (!tbody) return;
+  const rows = SNAPSHOT.bulletins || [];
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted">No supplier bulletins indexed in Meko KB yet. Upload v1 below before approving a learning.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map(b => {
+    let badge = `<span class="badge b-muted">Indexed</span>`;
+    if (b.is_superseded) badge = `<span class="badge b-stale">Superseded</span>`;
+    else if (b.is_expired) badge = `<span class="badge b-muted">Expired</span>`;
+    else if (b.is_future) badge = `<span class="badge b-hold">Future Effective</span>`;
+    else if (b.is_latest_governing) badge = `<span class="badge b-approve">Active Governing</span>`;
+    return `
+      <tr>
+        <td class="mono"><strong>${esc(b.bulletin_id)} v${esc(b.version)}</strong><div class="muted" style="font-size:11px">${esc(b.title)}</div></td>
+        <td>${badge}</td>
+        <td class="mono">${esc(b.supplier_id)} / ${esc(b.sku)}</td>
+        <td class="mono muted" style="font-size:11px">${esc(b.document_id)}</td>
+        <td class="mono muted" style="font-size:11px">sha: ${esc((b.artifact_sha256||'').slice(0,18))}…</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function fillBulletinPreset(kind) {
+  if (kind === 'v1') {
+    document.getElementById('bul-id').value = 'SUP-XREF-NB-4402';
+    document.getElementById('bul-ver').value = '1';
+    document.getElementById('bul-sup-ver').value = '';
+    document.getElementById('bul-sup-id').value = 'SUP-NORTHBAY';
+    document.getElementById('bul-sup-name').value = 'NorthBay Precision Components';
+    document.getElementById('bul-sku').value = 'BRG-4402-SEAL';
+    document.getElementById('bul-title').value = 'NorthBay 4402 Nitrile Lip Cross-Reference v1';
+    document.getElementById('bul-from').value = '2026-12-01T00:00:00Z';
+    document.getElementById('bul-body').value = '# Supplier Bulletin SUP-XREF-NB-4402 v1\n\nNorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL (sealed radial ball bearing 4402 with nitrile rubber lip). Open-cage BRG-4402-OPEN is excluded.';
+  } else if (kind === 'v2') {
+    document.getElementById('bul-id').value = 'SUP-XREF-NB-4402';
+    document.getElementById('bul-ver').value = '2';
+    document.getElementById('bul-sup-ver').value = '1';
+    document.getElementById('bul-sup-id').value = 'SUP-NORTHBAY';
+    document.getElementById('bul-sup-name').value = 'NorthBay Precision Components';
+    document.getElementById('bul-sku').value = 'BRG-4402-SEAL';
+    document.getElementById('bul-title').value = 'NorthBay 4402 Cross-Reference Revision v2 (Supersedes v1)';
+    document.getElementById('bul-from').value = '2026-12-01T00:00:00Z';
+    document.getElementById('bul-body').value = '# Supplier Bulletin SUP-XREF-NB-4402 v2\n\nNorthBay Precision Components (SUP-NORTHBAY) supersedes v1 for BRG-4402-SEAL: warehouse shorthand now requires explicit elastomer compound confirmation (NBR vs FKM) before mapping.';
+  }
+}
+
+async function submitBulletin(ev) {
+  ev.preventDefault();
+  const fd = new FormData(ev.target);
+  const body = Object.fromEntries(fd.entries());
+  try {
+    const res = await fetch('/api/bulletins', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to index supplier bulletin');
+    showToast(`Indexed & activated ${body.bulletin_id} v${body.version} in Meko KB (doc=${(data.document_id||'').slice(0,12)}…, sha=${(data.artifact_sha256||'').slice(0,12)}…).`);
+    await loadSnapshot();
+  } catch (e) {
+    showToast(e.message, true);
+  }
+}
+
+async function previewEvidence() {
+  const form = document.getElementById('learning-form');
+  const box = document.getElementById('evidence-preview-box');
+  const fd = new FormData(form);
+  const body = Object.fromEntries(fd.entries());
+  box.classList.remove('hidden');
+  box.style.borderColor = 'rgba(106,166,255,.45)';
+  box.innerHTML = '<div class="muted">Querying Meko Knowledge Base &amp; verifying SHA-256 artifact…</div>';
+  try {
+    const res = await fetch('/api/learnings/preview-evidence', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Bulletin verification failed');
+    box.style.borderColor = 'rgba(47,209,140,.5)';
+    box.innerHTML = `
+      <h4>✓ Verified Supporting Clause in Meko KB (${esc(data.bulletin_id)} v${esc(data.version)})</h4>
+      <div style="font-size:12.5px;margin:4px 0">"${esc(data.clause_excerpt)}"</div>
+      <div class="mono muted" style="font-size:11px">KB document_id=${esc(data.document_id)} · artifact_sha256=${esc((data.artifact_sha256||'').slice(0,20))}… · diagnostic KB score=${esc(data.diagnostic_kb_score)}</div>
+    `;
+  } catch (e) {
+    box.style.borderColor = 'rgba(255,107,122,.55)';
+    box.innerHTML = `<h4>✗ Evidence Verification Rejected</h4><div style="font-size:12.5px;color:#ff8f9b">${esc(e.message)}</div>`;
+  }
+}
+
 function renderLearnings() {
   const tbody = document.getElementById('learnings-tbody');
   if (!tbody) return;
@@ -928,6 +1126,7 @@ async function inspectDecision(did) {
           <div style="font-size:12.5px">${esc(lres.summary)}</div>
           <div class="mono muted" style="font-size:11.5px;margin-top:4px">Raw intake: "${esc(lres.raw_phrase)}"</div>
           ${lres.applied_mapping_id ? `<div class="mono" style="font-size:11.5px;margin-top:4px;color:var(--green)">Used ${esc(lres.applied_mapping_id)} v${esc(lres.applied_mapping_revision)} · Evidence: ${esc(lres.applied_supplier_evidence_ref)} · Meko score: ${esc(lres.applied_meko_score)} · Approved by: ${esc(lres.applied_approved_by)}</div>` : ''}
+          ${lres.applied_evidence_bulletin_id ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border);font-size:12px"><div><strong>Verified Backing Bulletin:</strong> <span class="mono">${esc(lres.applied_evidence_bulletin_id)} v${esc(lres.applied_evidence_bulletin_version)}</span> · KB doc <span class="mono">${esc((lres.applied_evidence_document_id||'').slice(0,14))}…</span> · SHA <span class="mono">${esc((lres.applied_evidence_artifact_sha256||'').slice(0,16))}…</span> · diag KB score <span class="mono">${esc(lres.applied_evidence_kb_score)}</span></div><div class="muted" style="margin-top:3px">Supporting clause: "${esc(lres.applied_evidence_clause_excerpt)}"</div></div>` : ''}
         </div>
       `;
     }
@@ -1177,6 +1376,12 @@ document.getElementById('btn-refresh').addEventListener('click', () => loadSnaps
 document.getElementById('btn-replay').addEventListener('click', () => triggerReplay());
 document.getElementById('btn-report').addEventListener('click', () => triggerReport());
 document.getElementById('btn-regen-report').addEventListener('click', () => triggerReport());
+document.getElementById('bulletin-preset-bar').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-bpreset]');
+  if (btn && btn.dataset.bpreset) fillBulletinPreset(btn.dataset.bpreset);
+});
+document.getElementById('bulletin-form').addEventListener('submit', submitBulletin);
+document.getElementById('btn-preview-evidence').addEventListener('click', previewEvidence);
 document.getElementById('rev-form').addEventListener('submit', submitRevision);
 document.getElementById('learning-form').addEventListener('submit', submitLearning);
 document.getElementById('return-form').addEventListener('submit', submitReturn);
@@ -1368,10 +1573,36 @@ def create_server(
                     steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=dd)
                     self._send_json(steward.record_exception_revision(rev), status=HTTPStatus.CREATED)
                     return
+                if path == "/api/bulletins":
+                    bdata = validate_bulletin_payload(body)
+                    steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=dd)
+                    self._send_json(steward.upload_supplier_bulletin(**bdata), status=HTTPStatus.CREATED)
+                    return
+                if path == "/api/learnings/preview-evidence":
+                    mp = validate_learning_payload(body)
+                    if not mp.evidence_bulletin_id or mp.evidence_bulletin_version is None:
+                        raise ValueError("missing_verified_bulletin_evidence: evidence_bulletin_id and evidence_bulletin_version are required.")
+                    steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=dd)
+                    self._send_json(
+                        steward.preview_bulletin_evidence(
+                            bulletin_id=mp.evidence_bulletin_id,
+                            version=int(mp.evidence_bulletin_version),
+                            mapping=mp,
+                            query=str(body.get("query") or "").strip() or None,
+                        ),
+                        status=HTTPStatus.OK,
+                    )
+                    return
                 if path == "/api/learnings":
                     mp = validate_learning_payload(body)
                     steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=dd)
-                    self._send_json(steward.record_alias_mapping(mp), status=HTTPStatus.CREATED)
+                    self._send_json(
+                        steward.record_alias_mapping(
+                            mp,
+                            require_verified_bulletin=(mp.approval_status == ApprovalStatus.APPROVED.value),
+                        ),
+                        status=HTTPStatus.CREATED,
+                    )
                     return
                 if path == "/api/reconcile":
                     did = _validate_id(body.get("decision_id"), "decision_id")

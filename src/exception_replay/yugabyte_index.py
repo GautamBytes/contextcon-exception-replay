@@ -277,11 +277,15 @@ class YugabyteOperationalIndex:
             frozen_replayed_at TEXT NOT NULL,
             frozen_rule_shas JSONB NOT NULL,
             frozen_mapping_shas JSONB NOT NULL,
+            frozen_bulletin_shas JSONB NOT NULL DEFAULT '[]'::jsonb,
             frozen_candidate_ids JSONB NOT NULL,
             status TEXT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
+
+        ALTER TABLE {sc}.replay_jobs
+            ADD COLUMN IF NOT EXISTS frozen_bulletin_shas JSONB NOT NULL DEFAULT '[]'::jsonb;
 
         CREATE TABLE IF NOT EXISTS {sc}.replay_job_items (
             job_id TEXT NOT NULL,
@@ -637,6 +641,7 @@ class YugabyteOperationalIndex:
         frozen_rule_shas: list[str],
         frozen_mapping_shas: list[str],
         frozen_candidate_ids: list[str],
+        frozen_bulletin_shas: list[str] | None = None,
     ) -> dict[str, Any]:
         """Persist a durable replay job checkpoint with frozen rule/evidence SHAs and candidate IDs."""
         sc = self.config.schema
@@ -652,6 +657,7 @@ class YugabyteOperationalIndex:
             "frozen_replayed_at": frozen_replayed_at,
             "frozen_rule_shas": sorted(set(frozen_rule_shas)),
             "frozen_mapping_shas": sorted(set(frozen_mapping_shas)),
+            "frozen_bulletin_shas": sorted(set(frozen_bulletin_shas or [])),
             "frozen_candidate_ids": list(frozen_candidate_ids),
             "items": [{"job_id": job_id, "decision_id": did, "datapack_id": datapack_id} for did in frozen_candidate_ids],
         }
@@ -662,13 +668,13 @@ class YugabyteOperationalIndex:
               job_id, datapack_id, scope_mode,
               target_exception_id, target_supplier_id, target_sku,
               reason, frozen_replayed_at, frozen_rule_shas, frozen_mapping_shas,
-              frozen_candidate_ids, status
+              frozen_bulletin_shas, frozen_candidate_ids, status
           ) VALUES (
               $1->>'job_id', $1->>'datapack_id', $1->>'scope_mode',
               $1->>'target_exception_id', $1->>'target_supplier_id', $1->>'target_sku',
               $1->>'reason', $1->>'frozen_replayed_at',
               $1->'frozen_rule_shas', $1->'frozen_mapping_shas',
-              $1->'frozen_candidate_ids', 'RUNNING'
+              $1->'frozen_bulletin_shas', $1->'frozen_candidate_ids', 'RUNNING'
           );
 
         PREPARE p_items (jsonb) AS
@@ -691,7 +697,7 @@ class YugabyteOperationalIndex:
             f"""
             SELECT job_id, datapack_id, scope_mode, target_exception_id, target_supplier_id,
                    target_sku, reason, frozen_replayed_at, frozen_rule_shas, frozen_mapping_shas,
-                   frozen_candidate_ids, status, created_at, updated_at
+                   frozen_bulletin_shas, frozen_candidate_ids, status, created_at, updated_at
             FROM {sc}.replay_jobs
             WHERE job_id = $1->>'job_id'
             """,

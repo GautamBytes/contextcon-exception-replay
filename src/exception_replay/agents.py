@@ -7,7 +7,10 @@ and conversation traces). There is no hidden in-process database or seeded JSON 
 
 from __future__ import annotations
 
+import hashlib
+import tempfile
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +30,7 @@ from .models import (
     ReplayDeltaStatus,
     ReturnRequest,
     RunState,
+    SupplierBulletinVersion,
     SupplierExceptionRevision,
     sha256_json,
     utc_now_iso,
@@ -34,12 +38,19 @@ from .models import (
 from .policy import (
     LoadedAliasMapping,
     LoadedRevision,
+    LoadedSupplierBulletin,
     _parse_iso,
+    clause_exists_in_artifact,
+    clause_supports_mapping,
+    effective_governing_bulletins,
     effective_governing_mappings,
     effective_governing_revisions,
     evaluate_return_policy,
+    find_contradictory_bulletin_keys,
     latest_approved_revisions_by_exception,
     resolve_intake_learning,
+    strip_meko_chunk_headers,
+    verify_mapping_bulletin_evidence,
 )
 
 AGENT_POLICY_STEWARD = "supplier-policy-steward"
@@ -259,6 +270,65 @@ def _load_all_alias_mappings_from_meko(
             )
         )
     loaded.sort(key=lambda x: (x.mapping.mapping_id, x.mapping.revision))
+    return loaded
+
+
+def _load_all_bulletins_from_meko(
+    client: MekoMCPClient,
+    *,
+    datapack_id: str,
+    conversation_id: str,
+    agent_id: str,
+) -> list[LoadedSupplierBulletin]:
+    """Load all active SHA-256-verified supplier bulletins (manifest + original text) from Meko."""
+    convs = client.list_all_conversations(
+        datapack_id=datapack_id,
+        conversation_id=conversation_id,
+        agent_id=agent_id,
+    )
+    loaded: list[LoadedSupplierBulletin] = []
+    seen_keys: set[tuple[str, int, str, str]] = set()
+    for conv in convs:
+        meta = conv.get("metadata") or {}
+        if meta.get("record_type") != "supplier_bulletin":
+            continue
+        manifest_sha = meta.get("manifest_artifact_sha256")
+        if not manifest_sha:
+            continue
+        manifest_payload, _ = client.artifact_get_json(
+            datapack_id=datapack_id,
+            conversation_id=conversation_id,
+            agent_id=agent_id,
+            content_hash=manifest_sha,
+        )
+        bulletin = SupplierBulletinVersion.from_dict(manifest_payload)
+        if not bulletin.artifact_sha256 or not bulletin.document_id:
+            continue
+        dedup_key = (
+            bulletin.bulletin_id.strip().upper(),
+            int(bulletin.version),
+            bulletin.artifact_sha256.strip().lower(),
+            bulletin.document_id.strip(),
+        )
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        body_text, _ = client.artifact_get_text(
+            datapack_id=datapack_id,
+            conversation_id=conversation_id,
+            agent_id=agent_id,
+            content_hash=bulletin.artifact_sha256,
+        )
+        loaded.append(
+            LoadedSupplierBulletin(
+                bulletin=bulletin,
+                artifact_sha256=bulletin.artifact_sha256,
+                artifact_text=body_text,
+                conversation_id=str(conv.get("id")),
+                indexing_completed=bool(meta.get("indexing_completed", False)),
+            )
+        )
+    loaded.sort(key=lambda x: (x.bulletin.bulletin_id, x.bulletin.version))
     return loaded
 
 
@@ -482,8 +552,411 @@ class SupplierPolicyStewardAgent:
             "revision": payload,
         }
 
-    def record_alias_mapping(self, mapping: IntakeAliasMapping) -> dict[str, Any]:
+    def upload_supplier_bulletin(
+        self,
+        *,
+        bulletin_id: str,
+        version: int,
+        supplier_id: str,
+        supplier_name: str,
+        sku: str,
+        title: str,
+        body_text: str,
+        effective_from: str = "2026-12-01T00:00:00Z",
+        effective_until: str = "2027-03-31T23:59:59Z",
+        uploaded_by: str = "ops-director-priya",
+        supersedes_version: int | None = None,
+        notes: str = "",
+        wait_seconds: float = 20.0,
+    ) -> dict[str, Any]:
+        """Index a supplier bulletin in Meko KB and store its original contents as an immutable artifact.
+
+        Activates the version (`record_type='supplier_bulletin'`) ONLY after KB indexing reaches
+        `completed` and the real Meko KB `document_id` is bound to the SHA-256-verified artifact.
+        """
+        cleaned_body = (body_text or "").strip()
+        if not cleaned_body or len(cleaned_body) < 20:
+            raise ValueError("Supplier bulletin body_text must be at least 20 characters.")
+        if version < 1:
+            raise ValueError("Bulletin version must be >= 1.")
+        if _parse_iso(effective_from) is None or _parse_iso(effective_until) is None:
+            raise ValueError("effective_from and effective_until must be valid ISO-8601 UTC timestamps.")
+
+        client = _make_client(
+            f"exception-replay-steward-bulletin-{bulletin_id}-v{version}",
+            mcp_url=self.mcp_url,
+            data_dir=self.data_dir,
+            token=self.token,
+        )
+        dp_id = client.ensure_datapack(self.datapack_name, bootstrap_agent_id=self.agent_id)
+        body_sha = hashlib.sha256(cleaned_body.encode("utf-8")).hexdigest()
+        filename = f"{bulletin_id}-v{version}-{body_sha[:12]}.md"
+        session_id = f"bulletin-{bulletin_id}-v{version}-{body_sha[:12]}"
+
+        # Start as pending — never active until KB indexing succeeds and real document_id is bound!
+        conv_id = client.create_conversation(
+            datapack_id=dp_id,
+            agent_id=self.agent_id,
+            session_id=session_id,
+            title=f"Supplier Bulletin {bulletin_id} v{version}: {title}",
+            metadata={
+                "record_type": "supplier_bulletin_pending",
+                "bulletin_id": bulletin_id,
+                "version": version,
+                "supplier_id": supplier_id,
+                "sku": sku,
+                "artifact_sha256": body_sha,
+                "indexing_completed": False,
+            },
+        )
+
+        # 1. Store original bulletin text as an immutable SHA-256 artifact
+        text_art = client.artifact_put_text(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            filename=filename,
+            text=cleaned_body,
+            content_type="text/markdown",
+        )
+        if text_art["content_hash"] != body_sha:
+            raise MekoIntegrityError("Bulletin artifact SHA-256 mismatch.")
+
+        # 2. Index the exact original bytes in Meko's Knowledge Base and wait until state == completed
+        with tempfile.TemporaryDirectory(prefix="meko-bulletin-") as tmpdir:
+            tmp_file = Path(tmpdir) / filename
+            tmp_file.write_text(cleaned_body, encoding="utf-8")
+            up = client.upload_knowledge_file(
+                datapack_id=dp_id,
+                conversation_id=conv_id,
+                agent_id=self.agent_id,
+                file_path=tmp_file,
+                wait_seconds=wait_seconds,
+            )
+
+        final_st = up.get("final_status") or up
+        final_state = str(final_st.get("state") or "").lower()
+        doc_key = str(final_st.get("document_key") or up.get("document_key") or "")
+        if final_state != "completed" or not doc_key:
+            raise MekoConnectionError(
+                f"Meko KB indexing did not complete for {bulletin_id} v{version}: state='{final_state}', detail={final_st}"
+            )
+
+        # 3. Resolve the real Meko KB document_id via knowledgebase_search (verified against SHA-256 bytes!)
+        # Build a targeted query using the filename stem + bulletin id + first non-heading line
+        body_lines = [ln.strip() for ln in cleaned_body.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        probe_excerpt = body_lines[0][:140] if body_lines else cleaned_body[:140]
+        probe_query = f"{Path(filename).stem} {bulletin_id} v{version} {sku} {probe_excerpt}"
+        kb_hits = client.knowledgebase_search(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            query=probe_query,
+            limit=10,
+        )
+        bound_doc_id = ""
+        bound_chunk_sample = ""
+        for hit in kb_hits:
+            mf = hit.get("metadata_filters") or {}
+            if mf.get("source") == "memory":
+                continue
+            doc_id = str(hit.get("document_id") or "").strip()
+            chunk_text = str(hit.get("chunk_text") or "")
+            if not doc_id:
+                continue
+            # Prefer hit whose Meko chunk header cites our exact uploaded filename stem AND matches artifact bytes verbatim
+            if clause_exists_in_artifact(chunk_text, cleaned_body):
+                if f"Document: {Path(filename).stem}" in chunk_text or not bound_doc_id:
+                    bound_doc_id = doc_id
+                    bound_chunk_sample = strip_meko_chunk_headers(chunk_text)
+                    if f"Document: {Path(filename).stem}" in chunk_text:
+                        break
+
+        if not bound_doc_id:
+            raise MekoIntegrityError(
+                f"Could not bind a real Meko KB document_id verified against artifact bytes for {bulletin_id} v{version}."
+            )
+
+        uploaded_at = utc_now_iso()
+        manifest = SupplierBulletinVersion(
+            bulletin_id=bulletin_id,
+            version=version,
+            supplier_id=supplier_id,
+            supplier_name=supplier_name,
+            sku=sku,
+            title=title,
+            filename=filename,
+            document_id=bound_doc_id,
+            document_key=doc_key,
+            artifact_sha256=body_sha,
+            effective_from=effective_from,
+            effective_until=effective_until,
+            uploaded_by=uploaded_by,
+            uploaded_at=uploaded_at,
+            supersedes_version=supersedes_version,
+            notes=notes,
+        )
+        manifest_art = client.artifact_put_json(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            filename=f"{bulletin_id}-v{version}-manifest.json",
+            payload=manifest.to_dict(),
+        )
+
+        # 4. Activate the bulletin version ONLY now that indexing completed & document_id + SHA-256 are bound
+        client.update_conversation_metadata(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            metadata={
+                "record_type": "supplier_bulletin",
+                "bulletin_id": bulletin_id,
+                "version": version,
+                "supersedes_version": supersedes_version,
+                "supplier_id": supplier_id,
+                "sku": sku,
+                "document_id": bound_doc_id,
+                "document_key": doc_key,
+                "artifact_sha256": body_sha,
+                "manifest_artifact_sha256": manifest_art["content_hash"],
+                "filename": filename,
+                "indexing_completed": True,
+                "uploaded_by": uploaded_by,
+                "uploaded_at": uploaded_at,
+            },
+        )
+        msg = client.add_message(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            input_text=(
+                f"Index supplier bulletin {bulletin_id} v{version} ({title}) for {supplier_id}/{sku} "
+                f"in Meko Knowledge Base and store immutable original artifact."
+            ),
+            output_text=(
+                f"Indexed and activated {bulletin_id} v{version}: kb_document_id={bound_doc_id}, "
+                f"artifact_sha256={body_sha}, chunks={final_st.get('chunks_processed', 1)}."
+            ),
+            reasoning=(
+                f"Activated only after Meko KB indexing reached state=completed and knowledgebase_search "
+                f"bound real document_id={bound_doc_id} verified against original artifact SHA-256."
+            ),
+            plan=[
+                f"artifact_put original {filename} (sha256={body_sha[:12]}...)",
+                "knowledgebase_upload_file & poll until state=completed",
+                "knowledgebase_search to bind real document_id against SHA-verified bytes",
+                "activate supplier_bulletin version manifest",
+            ],
+            metadata={
+                "record_type": "supplier_bulletin",
+                "bulletin_id": bulletin_id,
+                "version": version,
+                "document_id": bound_doc_id,
+                "artifact_sha256": body_sha,
+            },
+            seed=f"steward-bulletin-{bulletin_id}-v{version}-{body_sha[:12]}",
+        )
+        return {
+            "agent_id": self.agent_id,
+            "datapack_id": dp_id,
+            "conversation_id": conv_id,
+            "message_id": msg.get("message_id"),
+            "bulletin": manifest.to_dict(),
+            "document_id": bound_doc_id,
+            "document_key": doc_key,
+            "artifact_sha256": body_sha,
+            "manifest_artifact_sha256": manifest_art["content_hash"],
+            "indexing_state": final_state,
+            "chunks_processed": final_st.get("chunks_processed"),
+            "sample_clause": bound_chunk_sample,
+        }
+
+    def preview_bulletin_evidence(
+        self,
+        *,
+        bulletin_id: str,
+        version: int,
+        mapping: IntakeAliasMapping,
+        query: str | None = None,
+        evaluated_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Retrieve and deterministically verify a supporting clause from Meko KB for a specific mapping.
+
+        Checks:
+        1. `(bulletin_id, version)` exists, is active/governing (not superseded, expired, pre-effective, or contradictory),
+           and its artifact SHA-256 matches the immutable bytes read via `artifact_get_text`.
+        2. `knowledgebase_search` returns a chunk from the EXACT bound `document_id` (not a promoted memory).
+        3. The stripped clause appears verbatim inside the SHA-256-verified artifact text.
+        4. The clause deterministically supports the mapping's canonical supplier and part/SKU.
+        Treats `rerank_score` strictly as diagnostic metadata.
+        """
+        eval_ts = evaluated_at or utc_now_iso()
+        bid = (bulletin_id or "").strip().upper()
+        if not bid or version < 1:
+            raise ValueError("Valid evidence_bulletin_id and evidence_bulletin_version (>= 1) are required.")
+
+        client = _make_client(
+            f"exception-replay-preview-ev-{bid}-v{version}",
+            mcp_url=self.mcp_url,
+            data_dir=self.data_dir,
+            token=self.token,
+        )
+        dp_id = client.ensure_datapack(self.datapack_name, bootstrap_agent_id=self.agent_id)
+        conv_id = client.create_conversation(
+            datapack_id=dp_id,
+            agent_id=self.agent_id,
+            session_id=f"preview-ev-{bid}-v{version}-{uuid.uuid4().hex[:8]}",
+            title=f"Preview Bulletin Evidence {bid} v{version}",
+            metadata={"record_type": "bulletin_evidence_preview", "bulletin_id": bid, "version": version},
+        )
+        loaded_bulletins = _load_all_bulletins_from_meko(
+            client, datapack_id=dp_id, conversation_id=conv_id, agent_id=self.agent_id
+        )
+
+        # Verify bulletin version exists, is non-contradictory, effective, and non-superseded
+        eval_dt = _parse_iso(eval_ts) or datetime.now(timezone.utc)
+        contradictory = find_contradictory_bulletin_keys(loaded_bulletins)
+        for item in loaded_bulletins:
+            b = item.bulletin
+            if b.bulletin_id.strip().upper() != bid:
+                continue
+            eff_from = _parse_iso(b.effective_from)
+            is_eff = eff_from is None or eval_dt >= eff_from
+            if (bid, int(b.version)) in contradictory and (int(b.version) == int(version) or (is_eff and int(b.version) > int(version))):
+                raise ValueError(
+                    f"contradictory_duplicate_bulletin: Contradictory duplicate versions exist for {bid} v{b.version}."
+                )
+
+        target = next(
+            (
+                item
+                for item in loaded_bulletins
+                if item.bulletin.bulletin_id.strip().upper() == bid and int(item.bulletin.version) == int(version)
+            ),
+            None,
+        )
+        if target is None:
+            raise ValueError(
+                f"missing_verified_bulletin_evidence: Supplier bulletin '{bulletin_id}' v{version} is not indexed in Meko KB."
+            )
+
+        b = target.bulletin
+        if not target.indexing_completed or not b.document_id.strip():
+            raise ValueError(
+                f"missing_verified_bulletin_evidence: Supplier bulletin {bid} v{version} has not completed KB indexing."
+            )
+        actual_sha = hashlib.sha256(target.artifact_text.encode("utf-8")).hexdigest().lower()
+        if actual_sha != b.artifact_sha256.strip().lower() or actual_sha != target.artifact_sha256.strip().lower():
+            raise ValueError(f"bulletin_artifact_hash_mismatch: SHA-256 mismatch for {bid} v{version}.")
+
+        eff_from = _parse_iso(b.effective_from)
+        if eff_from is not None and eval_dt < eff_from:
+            raise ValueError(f"bulletin_not_yet_effective: {bid} v{version} is not effective until {b.effective_from}.")
+        eff_until = _parse_iso(b.effective_until)
+        if eff_until is not None and eval_dt > eff_until:
+            raise ValueError(f"bulletin_expired: {bid} v{version} expired on {b.effective_until}.")
+
+        gov = effective_governing_bulletins(loaded_bulletins, evaluated_at=eval_ts).get(bid)
+        if gov is None or int(gov.bulletin.version) > int(version):
+            newer = f"v{gov.bulletin.version}" if gov else "newer version"
+            raise ValueError(
+                f"backing_bulletin_superseded: Supplier bulletin {bid} v{version} was superseded by {newer}; cannot approve new learning against superseded bulletin."
+            )
+
+        # Query Meko Knowledge Base using existing knowledgebase_search helper
+        search_q = (
+            query
+            or f"{mapping.source_phrase} {mapping.canonical_supplier_id} {mapping.canonical_supplier_name} {mapping.canonical_sku} {bid}"
+        ).strip()
+        hits = client.knowledgebase_search(
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+            query=search_q,
+            limit=10,
+        )
+
+        bound_hits = [
+            h
+            for h in hits
+            if (h.get("metadata_filters") or {}).get("source") != "memory"
+            and str(h.get("document_id") or "").strip() == b.document_id.strip()
+        ]
+        if not bound_hits:
+            raise ValueError(
+                f"missing_verified_bulletin_evidence: Meko KB search returned no chunks from bound active document_id={b.document_id} for {bid} v{version}."
+            )
+
+        rejection_reasons: list[str] = []
+        for hit in bound_hits:
+            raw_chunk = str(hit.get("chunk_text") or "")
+            clause = strip_meko_chunk_headers(raw_chunk)
+            if not clause_exists_in_artifact(clause, target.artifact_text):
+                rejection_reasons.append("chunk did not match SHA-256 artifact verbatim")
+                continue
+            sup_ok, sup_code, sup_detail = clause_supports_mapping(clause, mapping)
+            if not sup_ok:
+                rejection_reasons.append(f"{sup_code}: {sup_detail}")
+                continue
+            raw_score = hit.get("rerank_score")
+            diag_score = round(float(raw_score), 4) if isinstance(raw_score, (int, float)) else None
+            return {
+                "verified": True,
+                "bulletin_id": b.bulletin_id,
+                "version": b.version,
+                "title": b.title,
+                "filename": b.filename,
+                "document_id": b.document_id,
+                "artifact_sha256": b.artifact_sha256,
+                "effective_from": b.effective_from,
+                "effective_until": b.effective_until,
+                "clause_excerpt": clause,
+                "diagnostic_kb_score": diag_score,
+                "match_type": hit.get("match_type"),
+                "query": search_q,
+            }
+
+        raise ValueError(
+            f"unrelated_bulletin_clause: Retrieved chunk(s) from {bid} v{version} (doc={b.document_id}) "
+            f"did not support {mapping.canonical_supplier_id} / {mapping.canonical_sku} "
+            f"({'; '.join(rejection_reasons[:3])})."
+        )
+
+    def record_alias_mapping(
+        self,
+        mapping: IntakeAliasMapping,
+        *,
+        require_verified_bulletin: bool = False,
+        evaluated_at: str | None = None,
+    ) -> dict[str, Any]:
         """Store an immutable operator-reviewed intake learning and promote ONLY if explicitly approved."""
+        verified_evidence: dict[str, Any] | None = None
+        if mapping.approval_status == ApprovalStatus.APPROVED.value and (
+            require_verified_bulletin or mapping.evidence_bulletin_id
+        ):
+            if not (mapping.evidence_bulletin_id and mapping.evidence_bulletin_id.strip()) or mapping.evidence_bulletin_version is None:
+                raise ValueError(
+                    "missing_verified_bulletin_evidence: Approved learning requires an active Meko KB "
+                    "evidence_bulletin_id and evidence_bulletin_version."
+                )
+            verified_evidence = self.preview_bulletin_evidence(
+                bulletin_id=mapping.evidence_bulletin_id,
+                version=int(mapping.evidence_bulletin_version),
+                mapping=mapping,
+                evaluated_at=evaluated_at,
+            )
+            mapping = replace(
+                mapping,
+                supplier_evidence_ref=f"{verified_evidence['bulletin_id']}-v{verified_evidence['version']}",
+                evidence_bulletin_id=verified_evidence["bulletin_id"],
+                evidence_bulletin_version=int(verified_evidence["version"]),
+                evidence_document_id=verified_evidence["document_id"],
+                evidence_artifact_sha256=verified_evidence["artifact_sha256"],
+                evidence_clause_excerpt=verified_evidence["clause_excerpt"],
+                evidence_kb_score=verified_evidence["diagnostic_kb_score"],
+            )
+
         client = _make_client(
             f"exception-replay-steward-map-{mapping.mapping_id}-v{mapping.revision}",
             mcp_url=self.mcp_url,
@@ -658,6 +1131,7 @@ class SupplierPolicyStewardAgent:
             "memory_id": mem_id,
             "promoted": promoted,
             "promote_result": promote_result,
+            "verified_evidence": verified_evidence,
             "mapping": payload,
         }
 
@@ -922,11 +1396,18 @@ class ReturnsEvaluatorAgent:
                     agent_id=self.agent_id,
                     score_by_memory_id=learning_score_by_mid,
                 )
+                loaded_bulletins = _load_all_bulletins_from_meko(
+                    client,
+                    datapack_id=dp_id,
+                    conversation_id=conv_id,
+                    agent_id=self.agent_id,
+                )
                 request, learning_res = resolve_intake_learning(
                     raw_request,
                     loaded_mappings,
                     evaluated_at=eval_ts,
                     mode=learning_mode,
+                    loaded_bulletins=loaded_bulletins,
                 )
             else:
                 request, learning_res = resolve_intake_learning(
@@ -1257,10 +1738,17 @@ class AuditReplayAgent:
             conversation_id=conv_id,
             agent_id=self.agent_id,
         )
+        bulletins = _load_all_bulletins_from_meko(
+            client,
+            datapack_id=dp_id,
+            conversation_id=conv_id,
+            agent_id=self.agent_id,
+        )
         now_iso = utc_now_iso()
         governing = effective_governing_revisions(revisions, evaluated_at=now_iso)
         latest_approved = latest_approved_revisions_by_exception(revisions, evaluated_at=now_iso)
         governing_maps = effective_governing_mappings(alias_mappings, evaluated_at=now_iso)
+        governing_bulletins = effective_governing_bulletins(bulletins, evaluated_at=now_iso)
 
         intakes: dict[str, dict[str, Any]] = {}
         decisions: list[dict[str, Any]] = []
@@ -1422,6 +1910,34 @@ class AuditReplayAgent:
                 }
             )
 
+        bulletin_dicts = []
+        for lb in bulletins:
+            b = lb.bulletin
+            bgov = governing_bulletins.get(b.bulletin_id.strip().upper())
+            beff_from = _parse_iso(b.effective_from)
+            beff_until = _parse_iso(b.effective_until)
+            b_future = beff_from is not None and now_dt < beff_from
+            b_expired = beff_until is not None and now_dt > beff_until
+            b_superseded = bgov is not None and int(b.version) < int(bgov.bulletin.version)
+            b_active = (
+                bgov is not None
+                and int(bgov.bulletin.version) == int(b.version)
+                and not b_expired
+                and not b_future
+            )
+            bulletin_dicts.append(
+                {
+                    **b.to_dict(),
+                    "conversation_id": lb.conversation_id,
+                    "indexing_completed": lb.indexing_completed,
+                    "is_latest_governing": b_active,
+                    "is_superseded": b_superseded,
+                    "is_expired": b_expired,
+                    "is_future": b_future,
+                    "body_excerpt": lb.artifact_text[:280],
+                }
+            )
+
         impacted_count = sum(
             1
             for r in latest_replay_by_decision.values()
@@ -1435,6 +1951,7 @@ class AuditReplayAgent:
             "meko_server": client.server_info,
             "meko_status": meko_st,
             "knowledge_base_docs": kb_docs,
+            "bulletins": bulletin_dicts,
             "revisions": rev_dicts,
             "alias_mappings": map_dicts,
             "decisions": decisions,
@@ -1442,6 +1959,7 @@ class AuditReplayAgent:
             "latest_replay_by_decision": latest_replay_by_decision,
             "audit_reports": audit_reports,
             "stats": {
+                "total_bulletins": len(bulletin_dicts),
                 "total_revisions": len(rev_dicts),
                 "total_alias_mappings": len(map_dicts),
                 "total_intakes": len(intakes),
@@ -1668,6 +2186,52 @@ class AuditReplayAgent:
                     "payload": lm.mapping.to_dict(),
                 }
             )
+            # Reconstruct & SHA-256-verify the original backing supplier bulletin (even after v2 supersedes v1 & restart!)
+            ev_sha = lm.mapping.evidence_artifact_sha256
+            ev_bid = lm.mapping.evidence_bulletin_id
+            ev_ver = lm.mapping.evidence_bulletin_version
+            if ev_sha and ev_bid and ev_ver is not None:
+                bconv = next(
+                    (
+                        c
+                        for c in convs
+                        if (c.get("metadata") or {}).get("record_type") == "supplier_bulletin"
+                        and str((c.get("metadata") or {}).get("artifact_sha256") or "").lower() == ev_sha.lower()
+                    ),
+                    None,
+                )
+                if bconv:
+                    traces.append(
+                        _pull_trace(
+                            bconv,
+                            f"0a. Supplier Bulletin Evidence ({ev_bid} v{ev_ver})",
+                        )
+                    )
+                b_text, b_meta = client.artifact_get_text(
+                    datapack_id=dp_id,
+                    conversation_id=conv_id,
+                    agent_id=self.agent_id,
+                    content_hash=ev_sha,
+                )
+                verified_artifacts.append(
+                    {
+                        "role": f"supplier_bulletin_{ev_bid}_v{ev_ver}",
+                        "filename": b_meta.get("filename") or f"{ev_bid}-v{ev_ver}.md",
+                        "content_hash": ev_sha,
+                        "document_id": lm.mapping.evidence_document_id,
+                        "sha256_verified": True,
+                        "clause_in_artifact": clause_exists_in_artifact(lm.mapping.evidence_clause_excerpt, b_text),
+                        "payload": {
+                            "bulletin_id": ev_bid,
+                            "version": ev_ver,
+                            "document_id": lm.mapping.evidence_document_id,
+                            "artifact_sha256": ev_sha,
+                            "verified_clause_excerpt": lm.mapping.evidence_clause_excerpt,
+                            "diagnostic_kb_score": lm.mapping.evidence_kb_score,
+                            "original_bulletin_text": b_text,
+                        },
+                    }
+                )
 
         reconcile_records: list[dict[str, Any]] = []
         for rec_c in sorted(reconcile_convs, key=lambda x: x.get("created_at", "")):
@@ -1729,6 +2293,12 @@ class AuditReplayAgent:
             agent_id=self.agent_id,
         )
         live_mappings = _load_all_alias_mappings_from_meko(
+            client,
+            datapack_id=dp_id,
+            conversation_id=session_cid,
+            agent_id=self.agent_id,
+        )
+        live_bulletins = _load_all_bulletins_from_meko(
             client,
             datapack_id=dp_id,
             conversation_id=session_cid,
@@ -1810,6 +2380,7 @@ class AuditReplayAgent:
                     scored_maps,
                     evaluated_at=replay_ts,
                     mode="meko_semantic",
+                    loaded_bulletins=live_bulletins,
                 )
             else:
                 request, replay_learning = resolve_intake_learning(
@@ -2113,6 +2684,9 @@ class AuditReplayAgent:
         all_mappings = _load_all_alias_mappings_from_meko(
             client, datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id
         )
+        all_bulletins = _load_all_bulletins_from_meko(
+            client, datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id
+        )
 
         # Load earliest (original) decision record per decision_id from Meko
         original_by_id: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
@@ -2145,15 +2719,18 @@ class AuditReplayAgent:
             replay_ts = str(job["frozen_replayed_at"])
             frozen_rule_shas = set(job.get("frozen_rule_shas") or [])
             frozen_mapping_shas = set(job.get("frozen_mapping_shas") or [])
+            frozen_bulletin_shas = set(job.get("frozen_bulletin_shas") or [])
             scope_mode = str(job["scope_mode"])
             fallback_reason = None
             live_revisions = [r for r in all_revisions if r.artifact_sha256 in frozen_rule_shas]
             live_mappings = [m for m in all_mappings if m.artifact_sha256 in frozen_mapping_shas]
+            live_bulletins = [b for b in all_bulletins if b.artifact_sha256 in frozen_bulletin_shas]
             if (
                 {r.artifact_sha256 for r in live_revisions} != frozen_rule_shas
                 or {m.artifact_sha256 for m in live_mappings} != frozen_mapping_shas
+                or {b.artifact_sha256 for b in live_bulletins} != frozen_bulletin_shas
             ):
-                raise ValueError(f"Frozen rule or learning evidence is missing for replay job '{resume_job_id}'.")
+                raise ValueError(f"Frozen rule, learning, or bulletin evidence is missing for replay job '{resume_job_id}'.")
             reason = str(job.get("reason") or reason)
         else:
             replay_ts = replayed_at or utc_now_iso()
@@ -2173,6 +2750,7 @@ class AuditReplayAgent:
             )
             live_revisions = all_revisions
             live_mappings = all_mappings
+            live_bulletins = all_bulletins
             job = yb_index.create_replay_job(
                 job_id=active_job_id,
                 datapack_id=dp_id,
@@ -2184,6 +2762,7 @@ class AuditReplayAgent:
                 frozen_replayed_at=replay_ts,
                 frozen_rule_shas=[r.artifact_sha256 for r in live_revisions],
                 frozen_mapping_shas=[m.artifact_sha256 for m in live_mappings],
+                frozen_bulletin_shas=[b.artifact_sha256 for b in live_bulletins],
                 frozen_candidate_ids=cand_ids,
             )
 
@@ -2282,7 +2861,11 @@ class AuditReplayAgent:
                     for lm in live_mappings
                 ]
                 request, replay_learning = resolve_intake_learning(
-                    raw_request, scored_maps, evaluated_at=replay_ts, mode="meko_semantic"
+                    raw_request,
+                    scored_maps,
+                    evaluated_at=replay_ts,
+                    mode="meko_semantic",
+                    loaded_bulletins=live_bulletins,
                 )
             else:
                 request, replay_learning = resolve_intake_learning(

@@ -101,6 +101,54 @@ class SupplierExceptionRevision:
 
 
 @dataclass(frozen=True)
+class SupplierBulletinVersion:
+    """Immutable supplier bulletin indexed in Meko Knowledge Base + stored as SHA-256 artifact."""
+
+    bulletin_id: str
+    version: int
+    supplier_id: str
+    supplier_name: str
+    sku: str
+    title: str
+    filename: str
+    document_id: str  # Real Meko KB document_id UUID bound after indexing completes
+    document_key: str  # Meko KB document_key returned by upload
+    artifact_sha256: str  # SHA-256 of immutable original bulletin text bytes
+    effective_from: str
+    effective_until: str
+    uploaded_by: str
+    uploaded_at: str
+    supersedes_version: int | None = None
+    notes: str = ""
+    record_type: str = "supplier_bulletin"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SupplierBulletinVersion":
+        return cls(
+            bulletin_id=str(data["bulletin_id"]),
+            version=int(data["version"]),
+            supplier_id=str(data["supplier_id"]),
+            supplier_name=str(data.get("supplier_name", "")),
+            sku=str(data["sku"]),
+            title=str(data.get("title", "")),
+            filename=str(data.get("filename", "")),
+            document_id=str(data.get("document_id", "")),
+            document_key=str(data.get("document_key", "")),
+            artifact_sha256=str(data.get("artifact_sha256", "")),
+            effective_from=str(data.get("effective_from", "")),
+            effective_until=str(data.get("effective_until", "")),
+            uploaded_by=str(data.get("uploaded_by", "")),
+            uploaded_at=str(data.get("uploaded_at", "")),
+            supersedes_version=int(data["supersedes_version"]) if data.get("supersedes_version") is not None else None,
+            notes=str(data.get("notes", "")),
+            record_type=str(data.get("record_type", "supplier_bulletin")),
+        )
+
+
+@dataclass(frozen=True)
 class IntakeAliasMapping:
     """Human-approved, scoped intake disambiguation learning stored in Meko Collective Memory.
 
@@ -128,6 +176,12 @@ class IntakeAliasMapping:
     supplier_aliases: list[str] = field(default_factory=list)
     source_decision_id: str | None = None
     supersedes_revision: int | None = None
+    evidence_bulletin_id: str | None = None
+    evidence_bulletin_version: int | None = None
+    evidence_document_id: str | None = None
+    evidence_artifact_sha256: str | None = None
+    evidence_clause_excerpt: str = ""
+    evidence_kb_score: float | None = None  # Diagnostic only
     record_type: str = "intake_alias_mapping"
 
     def to_dict(self) -> dict[str, Any]:
@@ -156,6 +210,18 @@ class IntakeAliasMapping:
             supplier_aliases=[str(x) for x in data.get("supplier_aliases", [])],
             source_decision_id=data.get("source_decision_id"),
             supersedes_revision=data.get("supersedes_revision"),
+            evidence_bulletin_id=data.get("evidence_bulletin_id"),
+            evidence_bulletin_version=(
+                int(data["evidence_bulletin_version"])
+                if data.get("evidence_bulletin_version") is not None
+                else None
+            ),
+            evidence_document_id=data.get("evidence_document_id"),
+            evidence_artifact_sha256=data.get("evidence_artifact_sha256"),
+            evidence_clause_excerpt=str(data.get("evidence_clause_excerpt", "")),
+            evidence_kb_score=(
+                float(data["evidence_kb_score"]) if data.get("evidence_kb_score") is not None else None
+            ),
             record_type=str(data.get("record_type", "intake_alias_mapping")),
         )
 
@@ -248,6 +314,12 @@ class LearningResolutionResult:
     applied_approved_by: str | None = None
     applied_supplier_evidence_ref: str | None = None
     applied_meko_score: float | None = None
+    applied_evidence_bulletin_id: str | None = None
+    applied_evidence_bulletin_version: int | None = None
+    applied_evidence_document_id: str | None = None
+    applied_evidence_artifact_sha256: str | None = None
+    applied_evidence_clause_excerpt: str = ""
+    applied_evidence_kb_score: float | None = None
     candidates: list[MappingCandidateEvaluation] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:

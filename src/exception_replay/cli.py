@@ -289,12 +289,74 @@ def cmd_record_revision(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_upload_bulletin(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    body = Path(args.file).read_text(encoding="utf-8") if args.file else (args.body or "")
+    res = SupplierPolicyStewardAgent(datapack_name=args.datapack, data_dir=data_dir).upload_supplier_bulletin(
+        bulletin_id=args.bulletin_id,
+        version=args.version,
+        supplier_id=args.supplier_id,
+        supplier_name=args.supplier_name or args.supplier_id,
+        sku=args.sku,
+        title=args.title or f"{args.bulletin_id} v{args.version}",
+        body_text=body,
+        effective_from=args.effective_from,
+        effective_until=args.effective_until,
+        uploaded_by=args.uploaded_by,
+        supersedes_version=args.supersedes_version,
+        notes=args.notes or "",
+    )
+    _print_json(res)
+    return 0
+
+
+def cmd_preview_evidence(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    req_q = [x.strip() for x in (args.required_qualifiers or "").split(",") if x.strip()]
+    bad_q = [x.strip() for x in (args.forbidden_qualifiers or "").split(",") if x.strip()]
+    aliases = [x.strip() for x in (args.supplier_aliases or "").split(",") if x.strip()]
+    probe_map = IntakeAliasMapping(
+        mapping_id="PREVIEW",
+        revision=1,
+        source_phrase=args.source_phrase,
+        warehouse_scope=["*"],
+        canonical_supplier_id=args.canonical_supplier_id,
+        canonical_supplier_name=args.canonical_supplier_name or args.canonical_supplier_id,
+        canonical_sku=args.canonical_sku,
+        canonical_part_description="Replacement part",
+        supplier_evidence_ref=f"{args.bulletin_id}-v{args.version}",
+        approval_status=ApprovalStatus.APPROVED.value,
+        reason="Preview verification",
+        approved_by="preview",
+        approved_at=utc_now_iso(),
+        effective_from="2026-12-01T00:00:00Z",
+        effective_until="2027-03-31T23:59:59Z",
+        required_qualifiers=req_q,
+        forbidden_qualifiers=bad_q,
+        supplier_aliases=aliases,
+        evidence_bulletin_id=args.bulletin_id,
+        evidence_bulletin_version=args.version,
+    )
+    res = SupplierPolicyStewardAgent(datapack_name=args.datapack, data_dir=data_dir).preview_bulletin_evidence(
+        bulletin_id=args.bulletin_id,
+        version=args.version,
+        mapping=probe_map,
+        query=args.query,
+        evaluated_at=args.evaluated_at,
+    )
+    _print_json(res)
+    return 0
+
+
 def cmd_record_learning(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
     wh = [x.strip() for x in args.warehouses.split(",") if x.strip()]
     req_q = [x.strip() for x in (args.required_qualifiers or "").split(",") if x.strip()]
     bad_q = [x.strip() for x in (args.forbidden_qualifiers or "").split(",") if x.strip()]
     aliases = [x.strip() for x in (args.supplier_aliases or "").split(",") if x.strip()]
+    bid = args.bulletin_id
+    bver = args.bulletin_version
+    ev_ref = args.supplier_evidence_ref or (f"{bid}-v{bver}" if bid and bver is not None else "")
     mp = IntakeAliasMapping(
         mapping_id=args.mapping_id,
         revision=args.revision,
@@ -304,7 +366,7 @@ def cmd_record_learning(args: argparse.Namespace) -> int:
         canonical_supplier_name=args.canonical_supplier_name or args.canonical_supplier_id,
         canonical_sku=args.canonical_sku,
         canonical_part_description=args.canonical_part_description or "Replacement part",
-        supplier_evidence_ref=args.supplier_evidence_ref,
+        supplier_evidence_ref=ev_ref,
         approval_status=args.approval_status,
         reason=args.reason,
         approved_by=args.approved_by if args.approval_status == ApprovalStatus.APPROVED.value else None,
@@ -316,8 +378,14 @@ def cmd_record_learning(args: argparse.Namespace) -> int:
         supplier_aliases=aliases,
         source_decision_id=args.source_decision_id,
         supersedes_revision=args.supersedes_revision,
+        evidence_bulletin_id=bid,
+        evidence_bulletin_version=bver,
     )
-    res = SupplierPolicyStewardAgent(datapack_name=args.datapack, data_dir=data_dir).record_alias_mapping(mp)
+    res = SupplierPolicyStewardAgent(datapack_name=args.datapack, data_dir=data_dir).record_alias_mapping(
+        mp,
+        require_verified_bulletin=(args.approval_status == ApprovalStatus.APPROVED.value),
+        evaluated_at=args.evaluated_at,
+    )
     _print_json(res)
     return 0
 
@@ -597,7 +665,37 @@ def build_parser() -> argparse.ArgumentParser:
     rv.add_argument("--effective-until", default="2027-03-31T23:59:59Z")
     rv.set_defaults(func=cmd_record_revision)
 
-    rl = sub.add_parser("record-learning", help="Agent 1: Record and promote an operator-approved intake alias learning")
+    ub = sub.add_parser("upload-bulletin", help="Agent 1: Index a supplier bulletin in Meko KB + immutable artifact")
+    ub.add_argument("--bulletin-id", required=True)
+    ub.add_argument("--version", type=int, required=True)
+    ub.add_argument("--supersedes-version", type=int, default=None)
+    ub.add_argument("--supplier-id", required=True)
+    ub.add_argument("--supplier-name", default=None)
+    ub.add_argument("--sku", required=True)
+    ub.add_argument("--title", default=None)
+    ub.add_argument("--body", default=None, help="Inline bulletin text")
+    ub.add_argument("--file", default=None, help="Path to bulletin Markdown/text file")
+    ub.add_argument("--uploaded-by", default="ops-director-priya")
+    ub.add_argument("--effective-from", default="2026-12-01T00:00:00Z")
+    ub.add_argument("--effective-until", default="2027-03-31T23:59:59Z")
+    ub.add_argument("--notes", default="")
+    ub.set_defaults(func=cmd_upload_bulletin)
+
+    pe = sub.add_parser("preview-evidence", help="Agent 1: Preview & verify supporting Meko KB bulletin clause")
+    pe.add_argument("--bulletin-id", required=True)
+    pe.add_argument("--version", type=int, required=True)
+    pe.add_argument("--source-phrase", required=True)
+    pe.add_argument("--canonical-supplier-id", required=True)
+    pe.add_argument("--canonical-supplier-name", default=None)
+    pe.add_argument("--canonical-sku", required=True)
+    pe.add_argument("--required-qualifiers", default="")
+    pe.add_argument("--forbidden-qualifiers", default="")
+    pe.add_argument("--supplier-aliases", default="")
+    pe.add_argument("--query", default=None)
+    pe.add_argument("--evaluated-at", default=None)
+    pe.set_defaults(func=cmd_preview_evidence)
+
+    rl = sub.add_parser("record-learning", help="Agent 1: Record and promote a bulletin-verified intake alias learning")
     rl.add_argument("--mapping-id", required=True)
     rl.add_argument("--revision", type=int, default=1)
     rl.add_argument("--supersedes-revision", type=int, default=None)
@@ -607,7 +705,9 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--canonical-supplier-name", default=None)
     rl.add_argument("--canonical-sku", required=True)
     rl.add_argument("--canonical-part-description", default=None)
-    rl.add_argument("--supplier-evidence-ref", required=True)
+    rl.add_argument("--bulletin-id", default=None, help="Active Meko KB supplier bulletin ID (required for approved)")
+    rl.add_argument("--bulletin-version", type=int, default=None, help="Active Meko KB supplier bulletin version (required for approved)")
+    rl.add_argument("--supplier-evidence-ref", default=None)
     rl.add_argument("--approval-status", default=ApprovalStatus.APPROVED.value)
     rl.add_argument("--approved-by", default="ops-director-priya")
     rl.add_argument("--reason", required=True)
@@ -617,6 +717,7 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--source-decision-id", default=None)
     rl.add_argument("--effective-from", default="2026-12-01T00:00:00Z")
     rl.add_argument("--effective-until", default="2027-03-31T23:59:59Z")
+    rl.add_argument("--evaluated-at", default=None)
     rl.set_defaults(func=cmd_record_learning)
 
     ev = sub.add_parser("eval-abc", help="Run fair 50-case held-out A/B/C + offline-guards ablation evaluation")
