@@ -2643,7 +2643,9 @@ async function submitBulletin(ev) {
 async function previewEvidence() {
   const form = document.getElementById('learning-form');
   const box = document.getElementById('evidence-preview-box');
+  const learnBanner = document.getElementById('learning-status-banner');
   const btn = document.getElementById('btn-preview-evidence');
+  if (learnBanner) learnBanner.className = 'status-line hidden';
   const fd = new FormData(form);
   const body = Object.fromEntries(fd.entries());
   btn.disabled = true;
