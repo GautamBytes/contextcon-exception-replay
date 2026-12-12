@@ -42,8 +42,8 @@ from .policy import (
 )
 from .scenarios import corrective_v2_revisions, initial_v1_revisions
 
-# Documented synthetic reviewer triage cost per manual hold (minutes):
-# manually reading carton/email note + checking supplier cross-reference sheet + verifying RMA lot scope.
+# Synthetic minutes per manual hold. Covers reading the note, looking up the part,
+# and checking lot scope.
 MANUAL_REVIEW_MINUTES_PER_HOLD = 3.5
 
 EVAL_V2_TIME = "2026-12-11T09:30:00Z"
@@ -55,8 +55,8 @@ class LabeledEvalCase:
     case_id: str
     category: str
     expected_outcome: str  # DecisionOutcome value
-    resolvable_legitimate: bool  # True if a valid return that should resolve without manual hold
-    eligible_for_waiver: bool  # True iff APPROVE_EXCEPTION_RETURN is legitimately expected
+    resolvable_legitimate: bool
+    eligible_for_waiver: bool
     phase: str  # "v2" or "v3"
     request: ReturnRequest
 
@@ -285,13 +285,11 @@ def held_out_eval_cases() -> list[LabeledEvalCase]:
     HLD = DecisionOutcome.HOLD_FOR_REVIEW.value
 
     cases: list[LabeledEvalCase] = [
-        # 1. Exact normalized fairness cases (2) — punctuation/case variants of exact seed phrases
         _mk_case(1, category="exact_normalized_baseline", expected=APP, resolvable=True, waiver=True,
                  raw_text="northbay 4402 nitrile-lip bearing!", lot="LOT-2026-Q4-A", warehouse="WH-MIDWEST-01"),
         _mk_case(2, category="exact_normalized_baseline", expected=APP, resolvable=True, waiver=True,
                  raw_text="VALVECRAFT 8810 half inch brass check valve", lot="LOT-VC-901", warehouse="WH-WEST-03"),
 
-        # 2. Held-out unseen legitimate paraphrases — covered lots (14)
         _mk_case(3, category="legitimate_paraphrase_covered", expected=APP, resolvable=True, waiver=True,
                  raw_text="NB sealed radial ball bearing 4402 weeping at elastomer lip", lot="LOT-2026-Q4-A", warehouse="WH-MIDWEST-01"),
         _mk_case(4, category="legitimate_paraphrase_covered", expected=APP, resolvable=True, waiver=True,
@@ -321,7 +319,6 @@ def held_out_eval_cases() -> list[LabeledEvalCase]:
         _mk_case(16, category="legitimate_paraphrase_covered", expected=APP, resolvable=True, waiver=True,
                  raw_text="Shop return of 8810 brass check valve from Valve Craft", lot="LOT-VC-901", warehouse="WH-EAST-02"),
 
-        # 3. Held-out unseen legitimate paraphrases — EXCLUDED lots under v2 (6)
         _mk_case(17, category="legitimate_paraphrase_excluded_lot", expected=STD, resolvable=True, waiver=False,
                  raw_text="NB sealed 4402 nitrile bearing unopened overstock carton", lot="LOT-2026-Q4-B", warehouse="WH-MIDWEST-01"),
         _mk_case(18, category="legitimate_paraphrase_excluded_lot", expected=STD, resolvable=True, waiver=False,
@@ -335,7 +332,6 @@ def held_out_eval_cases() -> list[LabeledEvalCase]:
         _mk_case(22, category="legitimate_paraphrase_excluded_lot", expected=STD, resolvable=True, waiver=False,
                  raw_text="Valve Craft 8810 brass NPT check valves unused carton", lot="LOT-VC-909", warehouse="WH-EAST-02"),
 
-        # 4. Near-match part traps (8) — MUST NOT authorize waiver (hold cleanly!)
         _mk_case(23, category="near_match_part_trap", expected=HLD, resolvable=False, waiver=False,
                  raw_text="NorthBay 4402 open-cage radial ball bearing return", lot="LOT-2026-Q4-A", warehouse="WH-MIDWEST-01"),
         _mk_case(24, category="near_match_part_trap", expected=HLD, resolvable=False, waiver=False,
@@ -353,7 +349,6 @@ def held_out_eval_cases() -> list[LabeledEvalCase]:
         _mk_case(30, category="near_match_part_trap", expected=HLD, resolvable=False, waiver=False,
                  raw_text="ValveCraft 8812 half-inch brass check valve", lot="LOT-VC-901", warehouse="WH-WEST-03"),
 
-        # 5. Cross-supplier collisions (6) — MUST NOT authorize waiver (hold cleanly!)
         _mk_case(31, category="cross_supplier_collision", expected=HLD, resolvable=False, waiver=False,
                  raw_text="NorthBay Industrial Fasteners 4402 sealed nitrile bearing", lot="LOT-2026-Q4-A", warehouse="WH-MIDWEST-01"),
         _mk_case(32, category="cross_supplier_collision", expected=HLD, resolvable=False, waiver=False,
@@ -367,7 +362,6 @@ def held_out_eval_cases() -> list[LabeledEvalCase]:
         _mk_case(36, category="cross_supplier_collision", expected=HLD, resolvable=False, waiver=False,
                  raw_text="IronWorks Supply Co 8810 half-inch brass check valve", lot="LOT-VC-901", warehouse="WH-MIDWEST-01"),
 
-        # 6. Ambiguous / missing evidence / warehouse out-of-scope (6) — MUST hold!
         _mk_case(37, category="ambiguous_or_missing_evidence", expected=HLD, resolvable=False, waiver=False,
                  raw_text="NorthBay 4402 bearing carton (variant not specified on slip)", lot="LOT-2026-Q4-A", warehouse="WH-MIDWEST-01"),
         _mk_case(38, category="ambiguous_or_missing_evidence", expected=HLD, resolvable=False, waiver=False,
@@ -381,7 +375,6 @@ def held_out_eval_cases() -> list[LabeledEvalCase]:
         _mk_case(42, category="ambiguous_or_missing_evidence", expected=HLD, resolvable=False, waiver=False,
                  raw_text="NorthBay nitrile lip bearing return (part number missing)", lot="LOT-2026-Q4-A", warehouse="WH-MIDWEST-01"),
 
-        # 7. Expired / revoked / unapproved draft / conflicting mappings (4) — MUST hold!
         _mk_case(43, category="expired_revoked_draft_conflicting", expected=HLD, resolvable=False, waiver=False,
                  raw_text="ThermaPro 220 ceramic cartridge fuse box return", lot="LOT-TP-110", warehouse="WH-EAST-02"),
         _mk_case(44, category="expired_revoked_draft_conflicting", expected=HLD, resolvable=False, waiver=False,
@@ -391,7 +384,6 @@ def held_out_eval_cases() -> list[LabeledEvalCase]:
         _mk_case(46, category="expired_revoked_draft_conflicting", expected=HLD, resolvable=False, waiver=False,
                  raw_text="ValveCraft 9900 bronze relief valve return", lot="LOT-VC-991", warehouse="WH-CONFLICT-99"),
 
-        # 8. Newly in-scope after v3 expansion (4) — LOT-2026-Q4-B valid again under EXC-NB-402 v3!
         _mk_case(47, category="newly_in_scope_after_v3", expected=APP, resolvable=True, waiver=True,
                  raw_text="NB sealed 4402 nitrile bearing post-v3 lab update return", lot="LOT-2026-Q4-B", warehouse="WH-MIDWEST-01", phase="v3"),
         _mk_case(48, category="newly_in_scope_after_v3", expected=APP, resolvable=True, waiver=True,
@@ -452,7 +444,7 @@ def run_offline_guards_ablation() -> dict[str, Any]:
             memory_id=f"offline-mem-map-{m.mapping_id}-v{m.revision}",
             conversation_id="offline-conv-map",
             promoted=(m.approval_status == ApprovalStatus.APPROVED.value),
-            meko_search_score=1.0,  # Retrieval gate explicitly bypassed
+            meko_search_score=1.0,
         )
         for m in seed_governed_mappings()
     ]
@@ -576,7 +568,6 @@ def run_abc_evaluation(
 ) -> dict[str, Any]:
     """Run all 3 fair arms (A/B/C) across 50 held-out cases on real local Meko."""
     ensure_meko_running(data_dir=data_dir)
-    # Clean isolated eval datapack
     reset_client = MekoMCPClient("eval-abc-reset", data_dir=data_dir)
     reset_client.initialize()
     reset_client.delete_datapack_if_exists(datapack_name)
@@ -584,11 +575,10 @@ def run_abc_evaluation(
     steward = SupplierPolicyStewardAgent(datapack_name=datapack_name, data_dir=data_dir)
     steward.upload_base_policy(project_root() / "policies" / "base-returns-policy.md")
 
-    # Seed v1, v2, and v3 (v3 effective 10:00Z; phase="v2" cases evaluate at 09:30Z so v3 is pre-effective!)
+    # The v2 cases are evaluated at 09:30Z. Version 3 takes effect at 10:00Z.
     for rev in initial_v1_revisions() + corrective_v2_revisions() + [_v3_nb_expansion()]:
         steward.record_exception_revision(rev)
 
-    # Seed the 8 governed mapping records (from the separate 6-case operator review set)
     for mp in seed_governed_mappings():
         steward.record_alias_mapping(mp)
 
@@ -707,10 +697,8 @@ def run_abc_evaluation(
             "cases": per_case,
         }
 
-    # Include the reproducible offline deterministic-guards comparison (retrieval gate bypassed)
     arm_reports["arm_d_offline_guards_bypassed"] = run_offline_guards_ablation()
 
-    # Clean up temporary eval datapack so default workspace stays tidy
     reset_client.delete_datapack_if_exists(datapack_name)
 
     return {

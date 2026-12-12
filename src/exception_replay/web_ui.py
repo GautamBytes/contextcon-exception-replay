@@ -387,12 +387,10 @@ def create_server(
             self.wfile.write(raw)
 
         def _check_write_origin_and_json(self) -> tuple[bool, int, str]:
-            # 1. Require application/json content type
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             if ctype != "application/json":
                 return False, HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Write endpoints require Content-Type: application/json."
 
-            # 2. Enforce loopback Host header
             bound_port = self.server.server_address[1]
             allowed_hosts = {f"127.0.0.1:{bound_port}", f"localhost:{bound_port}"}
             host_hdr = (self.headers.get("Host") or "").strip().lower()
@@ -400,12 +398,10 @@ def create_server(
                 return False, HTTPStatus.FORBIDDEN, f"Invalid Host header '{host_hdr}' (loopback same-origin required)."
 
             allowed_origins = {f"http://{h}" for h in allowed_hosts}
-            # 3. Enforce Fetch Metadata if present
             sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
             if sec_site and sec_site not in ("same-origin", "none"):
                 return False, HTTPStatus.FORBIDDEN, f"Cross-site request blocked (Sec-Fetch-Site={sec_site})."
 
-            # 4. Require same-origin Origin (or Referer when Origin absent)
             origin = (self.headers.get("Origin") or "").strip().lower()
             referer = (self.headers.get("Referer") or "").strip()
             if origin:

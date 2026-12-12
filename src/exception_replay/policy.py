@@ -208,7 +208,6 @@ def evaluate_return_policy(
     contradictory_keys = find_contradictory_revision_keys(loaded_revisions)
     governing = effective_governing_revisions(loaded_revisions, evaluated_at=evaluated_at)
 
-    # 1. Fail-closed check for intake evidence completeness
     valid, err_code, err_detail = validate_intake_evidence(request)
     if not valid:
         candidates = _annotate_all_candidates(
@@ -259,7 +258,6 @@ def evaluate_return_policy(
         exact_part_lot = exact_supplier_sku and req_lot in cand_lots
         gov = governing.get(rev.exception_id)
 
-        # Near-match diagnostics for audit clarity
         near_note: str | None = None
         req_first_tok = (request.supplier_name.split() or [""])[0].upper()
         cand_first_tok = (rev.supplier_name.split() or [""])[0].upper()
@@ -278,7 +276,6 @@ def evaluate_return_policy(
                 f"(string similarity={_similarity(cand_sku, req_sku)})"
             )
 
-        # Check A: Contradictory duplicate (exception_id, revision) with conflicting content/hash
         if (rev.exception_id, rev.revision) in contradictory_keys:
             if exact_supplier_sku:
                 matched_contradictory.append(item)
@@ -304,7 +301,7 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check B: Pre-effective revisions (effective_from > eval_dt) never apply and never hide older v1
+        # A future revision cannot hide the current governing revision.
         eff_from = _parse_iso(rev.effective_from)
         if eff_from is not None and eval_dt < eff_from:
             candidates.append(
@@ -329,7 +326,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check C: Effective revocation
         if rev.approval_status == ApprovalStatus.REVOKED.value:
             if exact_supplier_sku:
                 matched_revoked.append(item)
@@ -355,7 +351,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check D: Draft / non-approved status
         if rev.approval_status != ApprovalStatus.APPROVED.value:
             if exact_part_lot:
                 matched_unapproved_drafts.append(item)
@@ -381,7 +376,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check E: Verified promotion + approver metadata required for any APPROVED revision
         pub_ok, pub_err = verify_approved_publication(item)
         if not pub_ok:
             if exact_supplier_sku:
@@ -408,7 +402,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check F: Superseded by a higher effective governing revision (approved OR revoked)
         if gov is not None and rev.revision < gov.revision.revision:
             if gov.revision.approval_status == ApprovalStatus.REVOKED.value:
                 if exact_part_lot:
@@ -443,7 +436,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check G: Exact supplier_id match
         if cand_supplier != req_supplier:
             code = "supplier_similar_unrelated" if near_note else "supplier_mismatch"
             detail = (
@@ -470,7 +462,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check H: Exact SKU match
         if cand_sku != req_sku:
             code = "sku_near_match_mismatch" if near_note else "sku_mismatch"
             detail = (
@@ -497,7 +488,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check I: Exact lot_scope membership
         if req_lot not in cand_lots:
             candidates.append(
                 CandidateEvaluation(
@@ -521,7 +511,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Check J: Expiry window
         eff_until = _parse_iso(rev.effective_until)
         if eff_until is not None and eval_dt > eff_until:
             candidates.append(
@@ -546,7 +535,6 @@ def evaluate_return_policy(
             )
             continue
 
-        # Exact active, verified, promoted, effective approved match!
         matched_active.append(item)
         candidates.append(
             CandidateEvaluation(
@@ -569,7 +557,7 @@ def evaluate_return_policy(
             )
         )
 
-    # Fail-closed holds take precedence over authorizing an exception if integrity/trust checks failed
+    # A trust failure on a matching revision overrides an otherwise eligible approval.
     if matched_contradictory:
         bad_ids = sorted({f"{m.revision.exception_id} v{m.revision.revision}" for m in matched_contradictory})
         return PolicyEvaluationResult(
@@ -753,9 +741,6 @@ def _annotate_all_candidates(
     return out
 
 
-# ---------------------------------------------------------------------------
-# Governed Intake Alias Learning Resolution (Meko Collective Memory -> Typed Intake)
-# ---------------------------------------------------------------------------
 
 MEKO_LEARNING_MIN_SCORE = 0.45
 
@@ -879,7 +864,6 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
     source_phrase = normalize_phrase(mapping.source_phrase)
     destination_re = re.compile(rf"{re.escape(canon_sku)}(?![A-Z0-9_-])", re.I)
 
-    # 1. Clause must reference the canonical supplier (by ID, name, or declared alias)
     allowed_sup_cues = {
         normalize_phrase(c)
         for c in [mapping.canonical_supplier_name, mapping.canonical_supplier_id, *mapping.supplier_aliases]
@@ -911,8 +895,6 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
             f"Bulletin clause does not name supplier {mapping.canonical_supplier_name} ({canon_sup_id}).",
         )
 
-    # 2. Evaluate sentence-by-sentence: reject prohibitions/contradictions/uncertainty targeting this mapping
-    #    and require explicit affirmative mapping wording for canonical_sku (while allowing separate exclusions of other SKUs).
     canon_nums = _extract_part_numbers(canon_sku)
 
     def _has_req_qual_in(text_norm: str, toks: set[str]) -> bool:
@@ -955,8 +937,7 @@ def clause_supports_mapping(clause_text: str, mapping: IntakeAliasMapping) -> tu
         if targets_canon:
             has_target_mention = True
 
-        # Strip explicit exclusions of a *different* SKU inside an otherwise affirmative sentence
-        # (e.g., "maps strictly to BRG-4402-SEAL, excluding BRG-4402-OPEN").
+        # The same sentence may validly map the part while excluding another SKU.
         sent_for_target = sent
         for osku in other_skus:
             sent_for_target = re.sub(
@@ -1100,7 +1081,6 @@ def verify_mapping_bulletin_evidence(
     eval_dt = _parse_iso(evaluated_at) or datetime.now(timezone.utc)
     contradictory = find_contradictory_bulletin_keys(blist)
 
-    # Check if the cited version OR any effective version >= cited version has contradictory duplicates
     for item in blist:
         b = item.bulletin
         if b.bulletin_id.strip().upper() != bid:
@@ -1137,7 +1117,6 @@ def verify_mapping_bulletin_evidence(
             f"Supplier bulletin {bid} v{bver} has not completed Meko KB indexing.",
         )
 
-    # Verify bound document_id and cryptographic SHA-256 against actual artifact text bytes
     expected_sha = (mapping.evidence_artifact_sha256 or "").strip().lower()
     actual_sha = hashlib.sha256(matched.artifact_text.encode("utf-8")).hexdigest().lower()
     if (
@@ -1168,7 +1147,6 @@ def verify_mapping_bulletin_evidence(
             f"Supplier bulletin {bid} v{bver} expired on {b.effective_until}.",
         )
 
-    # Supersession check: if a higher effective governing version exists, fail closed!
     governing = effective_governing_bulletins(blist, evaluated_at=evaluated_at)
     gov = governing.get(bid)
     if gov is None or int(gov.bulletin.version) > int(bver):
@@ -1179,7 +1157,6 @@ def verify_mapping_bulletin_evidence(
             f"Backing supplier bulletin {bid} v{bver} was superseded by {newer} (effective {gov.bulletin.effective_from if gov else 'now'}); re-review required.",
         )
 
-    # Verify the cited clause verbatim in the SHA-256 artifact AND affirmative support across both clause and full bulletin
     clause = mapping.evidence_clause_excerpt or ""
     if not clause_exists_in_artifact(clause, matched.artifact_text):
         return (
@@ -1307,7 +1284,7 @@ def effective_governing_mappings(
 
 
 def _extract_part_numbers(text: str) -> set[str]:
-    # Strip known lot/year numbers (2025, 2026, 2027) and RMA/warehouse codes so only part codes remain
+    # Ignore lot years and RMA or warehouse codes when comparing part numbers.
     cleaned = re.sub(r"\b202[0-9]\b", " ", text)
     cleaned = re.sub(r"\bLOT-[A-Z0-9-]+\b", " ", cleaned, flags=re.I)
     cleaned = re.sub(r"\bRMA-[A-Z0-9-]+\b", " ", cleaned, flags=re.I)
@@ -1336,7 +1313,6 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
     norm_canon_sup = normalize_phrase(mapping.canonical_supplier_name)
     norm_canon_sku = normalize_phrase(mapping.canonical_sku)
 
-    # 1. Cross-supplier entity collision check (e.g. "NorthBay Industrial Fasteners" vs "NorthBay Precision Components")
     for word in _SUPPLIER_COLLISION_WORDS:
         if word in norm_raw and word not in norm_canon_sup:
             return (
@@ -1345,7 +1321,6 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
                 f"Raw intake contains conflicting supplier entity cue '{word}' not belonging to {mapping.canonical_supplier_name}.",
             )
 
-    # Reject explicit different supplier ID mention (e.g., SUP-NORTHBAY-IND when mapping is SUP-NORTHBAY)
     explicit_sup_ids = re.findall(r"\bSUP-[A-Z0-9-]+\b", raw_text.upper())
     for sid in explicit_sup_ids:
         if sid != mapping.canonical_supplier_id.strip().upper():
@@ -1355,7 +1330,6 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
                 f"Raw intake explicitly cites different supplier ID '{sid}' != '{mapping.canonical_supplier_id}'.",
             )
 
-    # Reject if another known unrelated supplier name appears in raw text
     allowed_sup_cues = {
         normalize_phrase(c)
         for c in [
@@ -1377,7 +1351,6 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
                     f"Raw intake names unrelated supplier '{known}' (expected {mapping.canonical_supplier_name}).",
                 )
 
-    # Require at least one consistent supplier cue so unknown suppliers cannot hijack a mapping
     has_supplier_cue = False
     for cue in allowed_sup_cues:
         if not cue:
@@ -1397,7 +1370,6 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
             f"Raw intake has no supplier cue matching {mapping.canonical_supplier_name} ({mapping.canonical_supplier_id}).",
         )
 
-    # 2. Part-number digit mismatch check (e.g., 4403 vs 4402, 8812 vs 8810)
     canon_nums = _extract_part_numbers(mapping.canonical_sku)
     raw_nums = _extract_part_numbers(raw_text)
     if canon_nums and raw_nums and not (canon_nums & raw_nums):
@@ -1413,7 +1385,6 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
             f"Raw intake lacks part number matching {mapping.canonical_sku} ({sorted(canon_nums)}).",
         )
 
-    # 3. Forbidden / near-match physical variant qualifiers (e.g. open vs sealed, stainless vs brass)
     for bad in mapping.forbidden_qualifiers:
         nbad = normalize_phrase(bad)
         if not nbad:
@@ -1425,7 +1396,7 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
                 f"Raw intake contains conflicting part variant qualifier '{bad}' forbidden by {mapping.mapping_id} ({mapping.canonical_sku}).",
             )
 
-    # 4. Required disambiguator qualifiers (e.g. must mention sealed/nitrile/lip for BRG-4402-SEAL, not bare "4402 bearing")
+    # A bare part number can be shared by variants with different coverage.
     if mapping.required_qualifiers:
         matched_req = False
         for req_q in mapping.required_qualifiers:
@@ -1442,7 +1413,6 @@ def _check_semantic_safety_guards(raw_text: str, mapping: IntakeAliasMapping) ->
                 f"Raw intake lacks required part disambiguator from {mapping.required_qualifiers} for {mapping.canonical_sku}.",
             )
 
-    # 5. If raw text already contains a full explicit different SKU token, reject
     explicit_skus = re.findall(r"\b[A-Z]{2,5}-\d{3,5}-[A-Z0-9]{2,10}\b", raw_text.upper())
     for esku in explicit_skus:
         if esku != mapping.canonical_sku.strip().upper():
@@ -1470,7 +1440,6 @@ def resolve_intake_learning(
     Never authorizes a return waiver: only resolves (supplier_id, sku) so the
     downstream deterministic policy engine can evaluate exact exception eligibility.
     """
-    # Already canonical -> pass straight through unchanged
     if request.supplier_id.strip() and request.sku.strip():
         return request, LearningResolutionResult(
             mode="already_canonical",
@@ -1531,7 +1500,7 @@ def resolve_intake_learning(
                 or normalize_phrase(request.raw_part_text) == normalize_phrase(m.source_phrase)
                 or normalize_phrase(f"{request.raw_supplier_text} {request.raw_part_text}") in exact_targets
             )
-        # Semantic mode: either Meko reranker scored it >= min_meko_score OR exact normalized phrase matches
+        # An exact phrase can still match when the reranker score falls below the cutoff.
         score_ok = item.meko_search_score is not None and item.meko_search_score >= min_meko_score
         exact_ok = norm_raw == normalize_phrase(m.source_phrase)
         if not (score_ok or exact_ok):
@@ -1553,7 +1522,6 @@ def resolve_intake_learning(
                 blocked_trust_failures.append((item, code, detail))
             continue
 
-        # A. Contradictory duplicate mapping
         if key in contradictory:
             if wh_ok and _raw_targets_mapping(item):
                 blocked_trust_failures.append((item, "contradictory_duplicate_mapping", f"Contradictory duplicate artifacts for {m.mapping_id} v{m.revision}."))
@@ -1578,7 +1546,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # B. Pre-effective mapping
         eff_from = _parse_iso(m.effective_from)
         if eff_from is not None and eval_dt < eff_from:
             candidates.append(
@@ -1602,7 +1569,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # C. Effective revocation
         if m.approval_status == ApprovalStatus.REVOKED.value:
             if wh_ok and _raw_targets_mapping(item):
                 blocked_trust_failures.append((item, "mapping_revoked", f"{m.mapping_id} v{m.revision} was revoked; older mappings retired without fallback."))
@@ -1627,7 +1593,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # D. Draft / unapproved mapping
         if m.approval_status != ApprovalStatus.APPROVED.value:
             if wh_ok and _raw_targets_mapping(item):
                 blocked_trust_failures.append((item, "unapproved_mapping_pending", f"{m.mapping_id} v{m.revision} is unapproved ({m.approval_status})."))
@@ -1652,7 +1617,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # E. Verified promotion & publication check
         pub_ok, pub_err = verify_approved_mapping_publication(item)
         if not pub_ok:
             if wh_ok and _raw_targets_mapping(item):
@@ -1678,7 +1642,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # F. Superseded by higher effective revision (approved or revoked)
         if gov is not None and m.revision < gov.mapping.revision:
             rej = "superseded_by_revocation" if gov.mapping.approval_status == ApprovalStatus.REVOKED.value else "superseded_mapping"
             if rej == "superseded_by_revocation" and wh_ok and _raw_targets_mapping(item):
@@ -1704,7 +1667,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # G. Warehouse scope check
         if not wh_ok:
             candidates.append(
                 MappingCandidateEvaluation(
@@ -1727,7 +1689,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # H. Expiry check
         eff_until = _parse_iso(m.effective_until)
         if eff_until is not None and eval_dt > eff_until:
             if _raw_targets_mapping(item):
@@ -1753,7 +1714,6 @@ def resolve_intake_learning(
             )
             continue
 
-        # H2. Verified Meko KB supplier bulletin evidence & supersession check
         if m.evidence_bulletin_id or require_verified_bulletin:
             bul_ok, bul_code, bul_detail = verify_mapping_bulletin_evidence(
                 m,
@@ -1785,7 +1745,6 @@ def resolve_intake_learning(
                 )
                 continue
 
-        # I. Match check (Arm A exact normalized vs Arm C Meko semantic + safety guards)
         if mode == "exact_normalized":
             exact_targets = {
                 normalize_phrase(m.source_phrase),
@@ -1819,7 +1778,6 @@ def resolve_intake_learning(
                 )
                 continue
         else:
-            # Arm C: real Meko semantic retrieval + strict deterministic safety guards
             safe_ok, guard_code, guard_detail = _check_semantic_safety_guards(raw_phrase, m)
             if not safe_ok:
                 candidates.append(
@@ -1892,7 +1850,6 @@ def resolve_intake_learning(
             )
         )
 
-    # Fail-closed checks: blocked trust failures (revoked/expired/unapproved/contradictory) or conflicting targets
     if blocked_trust_failures:
         bad_item, bad_code, bad_detail = blocked_trust_failures[0]
         return request, LearningResolutionResult(
@@ -1972,7 +1929,6 @@ def resolve_intake_learning(
             candidates=candidates,
         )
 
-    # No active mapping matched: pick most informative rejection code for audit clarity
     priority = [
         "contradictory_duplicate_bulletin",
         "bulletin_artifact_hash_mismatch",

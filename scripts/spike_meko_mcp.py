@@ -110,7 +110,6 @@ class MekoMCPClient:
         result = res.get("result", {})
         if result.get("isError"):
             raise RuntimeError(f"MCP tool error on {name}: {result}")
-        # Parse standard MCP text content into JSON when possible
         content = result.get("content", [])
         if content and isinstance(content, list) and content[0].get("type") == "text":
             txt = content[0].get("text", "")
@@ -126,7 +125,6 @@ def run_writer() -> None:
     init = client.initialize()
     server_info = init.get("result", {}).get("serverInfo", {})
 
-    # Create or reuse spike datapack
     dp_name = "exception-replay-spike-dp"
     dp_list = client.call_tool("datapack_list", {})
     existing = None
@@ -329,7 +327,6 @@ def run_reader() -> None:
         },
     )
 
-    # Test cross-agent conversation_get vs same-agent conversation_get
     conv_get_cross = None
     conv_get_cross_err = None
     try:
@@ -355,7 +352,6 @@ def run_reader() -> None:
         },
     )
 
-    # Test memory_promote behavior locally
     promote_res = None
     promote_err = None
     if memory_id:

@@ -20,7 +20,6 @@ UI_HTML = r"""<!doctype html>
   :root {
     color-scheme: dark;
 
-    /* Deep ink-blue palette */
     --bg: #080d18;
     --surface: #0d1526;
     --surface-soft: #121c31;
@@ -28,30 +27,25 @@ UI_HTML = r"""<!doctype html>
     --rule: rgba(214, 226, 255, 0.09);
     --rule-strong: rgba(214, 226, 255, 0.16);
 
-    /* Ink typography */
     --ink: #f0f4fc;
     --ink-2: #b9c5dc;
     --ink-muted: #8b9bb6;
 
-    /* Desaturated periwinkle for actions & active focus */
     --action: #5369a8;
     --action-hover: #465b98;
     --action-text: #9db0e5;
     --action-wash: rgba(157, 176, 229, 0.12);
     --action-rule: rgba(157, 176, 229, 0.34);
 
-    /* Muted amber for changed decisions */
     --amber: #e2a94f;
     --amber-wash: rgba(226, 169, 79, 0.11);
     --amber-rule: rgba(226, 169, 79, 0.34);
 
-    /* Restrained semantic states on dark ink */
     --sage: #6cc99b;
     --sage-wash: rgba(108, 201, 155, 0.10);
     --rust: #df7b7b;
     --rust-wash: rgba(223, 123, 123, 0.11);
 
-    /* Warm ivory paper surface for supplier evidence */
     --ivory: #f6f1e6;
     --ivory-superseded: #efe8da;
     --ivory-unavail: #ebe8e1;
@@ -67,7 +61,6 @@ UI_HTML = r"""<!doctype html>
     --ivory-unavail-ink: #6a3636;
     --ivory-unavail-bg: #eddada;
 
-    /* Typography */
     --sans: "Instrument Sans", "Avenir Next", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --mono: "SF Mono", ui-monospace, "JetBrains Mono", "IBM Plex Mono", Menlo, Monaco, Consolas, monospace;
     --radius: 8px;
@@ -131,7 +124,6 @@ UI_HTML = r"""<!doctype html>
   .hidden { display: none !important; }
   .wrap-any { overflow-wrap: anywhere; word-break: break-word; }
 
-  /* Topbar — clean editorial header */
   .topbar {
     position: sticky;
     top: 0;
@@ -217,7 +209,6 @@ UI_HTML = r"""<!doctype html>
     flex-shrink: 0;
   }
 
-  /* Buttons — desaturated periwinkle primary, quiet hairline secondary */
   button {
     font-family: var(--sans);
     font-size: 13px;
@@ -284,7 +275,6 @@ UI_HTML = r"""<!doctype html>
   .dot.live { background: var(--sage); }
   .dot.err { background: var(--rust); }
 
-  /* Collapsible Runtime Drawer */
   .runtime-drawer {
     background: var(--surface);
     border-bottom: 1px solid var(--rule);
@@ -315,16 +305,12 @@ UI_HTML = r"""<!doctype html>
   .runtime-item.live { color: var(--sage); }
   .runtime-item.err { color: var(--rust); }
 
-  /* Main Stage */
   main {
     max-width: 1440px;
     margin: 0 auto;
     padding: 0 28px 56px;
   }
 
-  /* =====================================================
-     RETURNS SCREEN — OPEN EDITORIAL SPLIT WORKSPACE
-     ===================================================== */
   .returns-shell {
     display: grid;
     grid-template-columns: 332px minmax(0, 1fr);
@@ -335,7 +321,6 @@ UI_HTML = r"""<!doctype html>
     .returns-shell { grid-template-columns: 1fr; }
   }
 
-  /* Left Case Rail (compact, border-light) */
   .case-rail {
     border-right: 1px solid var(--rule);
     padding: 20px 18px 24px 0;
@@ -492,7 +477,6 @@ UI_HTML = r"""<!doctype html>
   .row-note.amber { color: var(--amber); }
   .row-note.sage { color: var(--sage); }
 
-  /* Right Decision Stage — spacious editorial reading layout */
   .decision-stage {
     padding: 28px 0 32px 44px;
     min-width: 0;
@@ -509,7 +493,6 @@ UI_HTML = r"""<!doctype html>
     to { opacity: 1; transform: translateY(0); }
   }
 
-  /* Eyebrow metadata above headline */
   .case-eyebrow {
     display: flex;
     align-items: center;
@@ -543,7 +526,6 @@ UI_HTML = r"""<!doctype html>
   .verify-indicator.ok { color: var(--sage); }
   .verify-indicator.err { color: var(--rust); }
 
-  /* Lead Outcome Headline */
   .lead-headline {
     margin: 0 0 22px;
     font-size: 28px;
@@ -556,7 +538,6 @@ UI_HTML = r"""<!doctype html>
   .lead-headline .em-sage { color: var(--sage); }
   .lead-headline .em-rust { color: var(--rust); }
 
-  /* Single Large Before-and-After Comparison Band */
   .comparison-band {
     padding: 22px 0 22px;
     border-top: 1px solid var(--rule);
@@ -616,7 +597,6 @@ UI_HTML = r"""<!doctype html>
     margin-top: 2px;
   }
 
-  /* Center Direction Indicator */
   .comp-direction {
     display: flex;
     flex-direction: column;
@@ -669,7 +649,6 @@ UI_HTML = r"""<!doctype html>
   .dir-label.sage { color: var(--sage); }
   .dir-label.action { color: var(--action-text); }
 
-  /* Reason Directly Underneath Comparison */
   .comparison-reason {
     margin-top: 20px;
     padding-top: 16px;
@@ -700,9 +679,6 @@ UI_HTML = r"""<!doctype html>
   }
   .raw-slip span { color: var(--ink-muted); }
 
-  /* =====================================================
-     WARM IVORY SUPPLIER DOCUMENT SURFACE
-     ===================================================== */
   .evidence-doc {
     background: var(--ivory);
     color: var(--ivory-ink);
@@ -838,7 +814,6 @@ UI_HTML = r"""<!doctype html>
     color: var(--ivory-ink);
   }
 
-  /* Operator Reconciliation Strip (clean, non-boxy) */
   .reconcile-strip {
     padding: 16px 0;
     border-top: 1px solid var(--rule);
@@ -863,7 +838,6 @@ UI_HTML = r"""<!doctype html>
   .reconcile-status-ok { color: var(--sage); font-weight: 600; font-size: 12.5px; }
   .reconcile-status-open { color: var(--amber); font-weight: 600; font-size: 12.5px; }
 
-  /* Technical Details Drawer (One Action Away) */
   .tech-drawer {
     margin-top: 8px;
     padding-top: 14px;
@@ -945,7 +919,6 @@ UI_HTML = r"""<!doctype html>
     margin: 8px 0 0;
   }
 
-  /* Clean Data Tables */
   .table-wrap {
     width: 100%;
     overflow-x: auto;
@@ -983,9 +956,6 @@ UI_HTML = r"""<!doctype html>
   .state-text.rust { color: var(--rust); }
   .state-text.muted { color: var(--ink-muted); }
 
-  /* =====================================================
-     EDITORIAL SECONDARY VIEWS (Bulletins, New Return, Report)
-     ===================================================== */
   .page-wrap {
     max-width: 1080px;
     padding-top: 28px;
@@ -1013,7 +983,6 @@ UI_HTML = r"""<!doctype html>
     color: var(--ink-muted);
   }
 
-  /* 3-Step Editorial Progress Rail */
   .step-rail {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1107,7 +1076,6 @@ UI_HTML = r"""<!doctype html>
     margin: 22px 0 10px;
   }
 
-  /* Forms */
   .form-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -1183,7 +1151,6 @@ UI_HTML = r"""<!doctype html>
     margin-top: 16px;
   }
 
-  /* Inline status messages */
   .status-line {
     margin-top: 14px;
     padding: 11px 14px;
@@ -1200,7 +1167,6 @@ UI_HTML = r"""<!doctype html>
   .status-line.rejected .status-line-title { color: var(--rust); }
   .status-line.hold .status-line-title { color: var(--amber); }
 
-  /* Toast */
   .toast {
     position: fixed;
     bottom: 20px;
@@ -1218,7 +1184,6 @@ UI_HTML = r"""<!doctype html>
     line-height: 1.45;
   }
 
-  /* Narrow mobile layout (390px) */
   @media (max-width: 640px) {
     .topbar-inner { padding: 10px 16px; gap: 10px; }
     .brand-nav { gap: 10px; width: 100%; justify-content: space-between; }
@@ -1282,7 +1247,6 @@ UI_HTML = r"""<!doctype html>
 </aside>
 
 <main id="main-content" tabindex="-1">
-  <!-- TAB 1: RETURNS (CENTERPIECE) -->
   <section id="tab-decisions" role="tabpanel" aria-label="Returns">
     <div class="returns-shell">
       <aside class="case-rail" aria-label="Return cases">
@@ -1321,7 +1285,6 @@ UI_HTML = r"""<!doctype html>
     </div>
   </section>
 
-  <!-- TAB 2: BULLETINS & LEARNING -->
   <section id="tab-revisions" class="hidden" role="tabpanel" aria-label="Bulletins and learning">
     <div class="page-wrap">
       <div class="page-header">
@@ -1353,7 +1316,6 @@ UI_HTML = r"""<!doctype html>
         <div><strong>Next step</strong> <span id="next-action-text">Start with Step 01. Save Supplier Bulletin v1 to Meko KB first.</span></div>
       </div>
 
-      <!-- STEP 01 -->
       <section class="editorial-section">
         <div class="sec-head">
           <h2><span class="sec-kicker">01</span>Add Supplier Bulletin</h2>
@@ -1412,7 +1374,6 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
         </div>
       </section>
 
-      <!-- STEP 02 & 03 -->
       <section class="editorial-section">
         <div class="sec-head">
           <h2><span class="sec-kicker">02 · 03</span>Check This Mapping &amp; Approve</h2>
@@ -1483,7 +1444,6 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
         </div>
       </section>
 
-      <!-- POLICY REVISIONS -->
       <section class="editorial-section">
         <div class="sec-head">
           <h2>Supplier Exception Rules</h2>
@@ -1542,7 +1502,6 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
     </div>
   </section>
 
-  <!-- TAB 3: NEW RETURN -->
   <section id="tab-new-return" class="hidden" role="tabpanel" aria-label="New return">
     <div class="page-wrap">
       <div class="page-header">
@@ -1592,7 +1551,6 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
     </div>
   </section>
 
-  <!-- TAB 4: AUDIT REPORT -->
   <section id="tab-report" class="hidden" role="tabpanel" aria-label="Audit report">
     <div class="page-wrap">
       <div class="page-header">
@@ -1614,7 +1572,7 @@ NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand "
 let SNAPSHOT = null;
 let CURRENT_FILTER = 'ALL';
 let SELECTED_DECISION = null;
-let LAST_PREVIEW_STATE = null; // null | 'verified' | 'rejected'
+let LAST_PREVIEW_STATE = null;
 
 const REJECTION_LABELS = {
   superseded_revision: 'Superseded by newer revision',
@@ -2004,7 +1962,6 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
   const techBtn = `<button type="button" class="doc-tech-btn" id="btn-toggle-tech" aria-expanded="false" aria-controls="tech-drawer">Technical details ▾</button>`;
   const viewBulBtn = `<button type="button" class="doc-tech-btn" data-open-tab="revisions">View supplier bulletin</button>`;
 
-  // 1. Bulletin-backed learning evidence (verified, superseded during replay/eval, or unresolved)
   if (hasLearning) {
     const origBulId = lres?.applied_evidence_bulletin_id || repLres?.applied_evidence_bulletin_id;
     const origBulVer = lres?.applied_evidence_bulletin_version || repLres?.applied_evidence_bulletin_version;
@@ -2066,7 +2023,6 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
       `;
     }
 
-    // Unresolved messy intake: missing or unvalidated evidence
     return `
       <section class="evidence-doc unavailable" aria-label="Missing supplier evidence">
         <div class="doc-header">
@@ -2088,7 +2044,6 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
     `;
   }
 
-  // 2. Supplier exception revision applied (historical or current)
   const ex = orig.applied_exception || rep?.after?.applied_exception || null;
   if (ex) {
     const revMeta = findRevisionMeta(ex.exception_id, ex.revision);
@@ -2135,7 +2090,6 @@ function buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data) {
     `;
   }
 
-  // 3. No governing exception or bulletin (near-match, unrelated supplier, missing/ambiguous lot, draft, expired)
   const activeState = rep ? rep.after : orig;
   const cands = activeState.candidates_evaluated || [];
   const topCand = cands[0] || null;
@@ -2198,7 +2152,6 @@ async function inspectDecision(did) {
     const req = orig.request || {};
     const lres = orig.learning_resolution || null;
 
-    // Inline eyebrow context
     const ctxParts = [
       esc(req.supplier_name || req.supplier_id || 'Unresolved supplier'),
       `<span class="mono">${esc(req.sku || 'UNRESOLVED_SKU')}</span>`,
@@ -2207,17 +2160,14 @@ async function inspectDecision(did) {
     ];
     document.getElementById('inspector-context-inline').innerHTML = ctxParts.join(' <span class="sep">·</span> ');
 
-    // Lead outcome headline
     const headlineHtml = buildLeadHeadline(orig, rep);
 
-    // Original decision column
     const origFig = feeFigure(orig.outcome, orig.restocking_fee_pct);
     const origFigCls = orig.outcome === 'APPROVE_EXCEPTION_RETURN' ? 'sage' : (orig.outcome === 'HOLD_FOR_REVIEW' ? 'rust' : '');
     const origRule = orig.applied_exception
       ? `${orig.applied_exception.exception_id} v${orig.applied_exception.revision}`
       : 'Base policy';
 
-    // Current policy column & center direction
     let curFig = 'Waiting';
     let curFigCls = 'muted';
     let curSub = 'Waiting for replay';
@@ -2266,10 +2216,8 @@ async function inspectDecision(did) {
       subNotes.push(`<span style="color:var(--sage)">Checked by ${esc(recState.reconciled_by || 'ops')}</span>`);
     }
 
-    // Build evidence document
     const evidenceHtml = buildEvidenceDocumentHtml(orig, rep, isStale, req, lres, data);
 
-    // Build reconciliation strip if applicable
     let reconcileHtml = '';
     if (recState && recState.reconciliation_state === 'RECONCILED_BY_OPS') {
       reconcileHtml = `
@@ -2299,7 +2247,6 @@ async function inspectDecision(did) {
       `;
     }
 
-    // Technical details drawer (one action away, collapsed by default)
     const cands = (rep ? rep.after.candidates_evaluated : orig.candidates_evaluated) || [];
     const candRows = cands.length
       ? cands.map(c => `

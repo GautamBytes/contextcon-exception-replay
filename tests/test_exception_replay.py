@@ -96,27 +96,22 @@ class PolicyUnitTests(unittest.TestCase):
     def test_missing_ambiguous_unapproved_and_conflicting_hold(self) -> None:
         revs = [self._wrap(r, f"sha-{r.exception_id}") for r in initial_v1_revisions()]
 
-        # Missing lot -> HOLD
         res_missing = evaluate_return_policy(initial_return_requests()[5], revs, evaluated_at="2026-12-09T17:00:00Z")
         self.assertEqual(res_missing.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertEqual(res_missing.reason_code, "missing_lot_code")
 
-        # Ambiguous mixed lot -> HOLD
         res_ambig = evaluate_return_policy(initial_return_requests()[6], revs, evaluated_at="2026-12-09T17:00:00Z")
         self.assertEqual(res_ambig.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertEqual(res_ambig.reason_code, "ambiguous_lot_code")
 
-        # Unapproved draft -> HOLD
         res_draft = evaluate_return_policy(initial_return_requests()[10], revs, evaluated_at="2026-12-09T17:00:00Z")
         self.assertEqual(res_draft.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertEqual(res_draft.reason_code, "unapproved_exception_pending_steward")
 
-        # Expired -> STANDARD_POLICY_RETURN
         res_exp = evaluate_return_policy(initial_return_requests()[11], revs, evaluated_at="2026-12-09T17:00:00Z")
         self.assertEqual(res_exp.outcome, DecisionOutcome.STANDARD_POLICY_RETURN.value)
         self.assertEqual(res_exp.reason_code, "matching_exception_expired")
 
-        # Conflicting active exceptions -> HOLD
         dup = SupplierExceptionRevision(**{**initial_v1_revisions()[0].to_dict(), "exception_id": "EXC-NB-999"})
         res_conflict = evaluate_return_policy(
             initial_return_requests()[0],
@@ -130,7 +125,6 @@ class PolicyUnitTests(unittest.TestCase):
         v1 = initial_v1_revisions()[0]
         req_a = initial_return_requests()[0]
 
-        # APPROVED with promoted=False -> fail-closed HOLD_FOR_REVIEW (never authorize!)
         unpromoted = LoadedRevision(
             revision=v1,
             artifact_sha256="sha-unpromoted",
@@ -144,13 +138,11 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertEqual(res.reason_code, "incomplete_exception_publication")
         self.assertIsNone(res.applied_exception_id)
 
-        # APPROVED with missing approved_by -> fail-closed HOLD_FOR_REVIEW
         no_approver = SupplierExceptionRevision(**{**v1.to_dict(), "approved_by": None})
         res2 = evaluate_return_policy(req_a, [self._wrap(no_approver, "sha-no-app")], evaluated_at="2026-12-09T17:00:00Z")
         self.assertEqual(res2.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertEqual(res2.reason_code, "incomplete_exception_publication")
 
-        # APPROVED with missing approved_at -> fail-closed HOLD_FOR_REVIEW
         no_ts = SupplierExceptionRevision(**{**v1.to_dict(), "approved_at": None})
         res3 = evaluate_return_policy(req_a, [self._wrap(no_ts, "sha-no-ts")], evaluated_at="2026-12-09T17:00:00Z")
         self.assertEqual(res3.outcome, DecisionOutcome.HOLD_FOR_REVIEW.value)
@@ -174,7 +166,6 @@ class PolicyUnitTests(unittest.TestCase):
         loaded = [self._wrap(v1, "sha-v1"), self._wrap(v2_revoked, "sha-v2-rev")]
         req_a = initial_return_requests()[0]
 
-        # After revocation effective_from -> v1 retired, NO fallback to v1!
         res = evaluate_return_policy(req_a, loaded, evaluated_at="2026-12-11T09:00:00Z")
         self.assertEqual(res.outcome, DecisionOutcome.STANDARD_POLICY_RETURN.value)
         self.assertEqual(res.reason_code, "matching_exception_revoked")
@@ -182,7 +173,6 @@ class PolicyUnitTests(unittest.TestCase):
         v1_cand = next(c for c in res.candidates if c.revision == 1)
         self.assertEqual(v1_cand.rejection_code, "superseded_by_revocation")
 
-        # Before revocation effective_from -> v1 remains active!
         res_before = evaluate_return_policy(req_a, loaded, evaluated_at="2026-12-09T17:00:00Z")
         self.assertEqual(res_before.outcome, DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
         self.assertEqual(res_before.applied_revision, 1)
@@ -198,14 +188,12 @@ class PolicyUnitTests(unittest.TestCase):
         loaded = [self._wrap(v1, "sha-v1"), self._wrap(v2_future, "sha-v2-future")]
         req_b = initial_return_requests()[1]  # LOT-2026-Q4-B
 
-        # On Dec 11 (before Dec 20), v1 must STILL be active and approve LOT-B!
         res_now = evaluate_return_policy(req_b, loaded, evaluated_at="2026-12-11T09:00:00Z")
         self.assertEqual(res_now.outcome, DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
         self.assertEqual(res_now.applied_revision, 1)
         v2_cand = next(c for c in res_now.candidates if c.revision == 2)
         self.assertEqual(v2_cand.rejection_code, "not_yet_effective")
 
-        # On Dec 21 (after Dec 20), v2 takes effect and excludes LOT-B!
         res_later = evaluate_return_policy(req_b, loaded, evaluated_at="2026-12-21T09:00:00Z")
         self.assertEqual(res_later.outcome, DecisionOutcome.STANDARD_POLICY_RETURN.value)
         self.assertEqual(res_later.reason_code, "lot_excluded_by_active_revision")
@@ -253,7 +241,6 @@ class PolicyUnitTests(unittest.TestCase):
             requested_at="2026-12-11T09:00:00Z", raw_intake_text=text,
         )
 
-        # 1. Valid held-out paraphrase resolves
         interp, res_ok = resolve_intake_learning(
             mk_raw("NB sealed 4402 nitrile radial bearing"),
             [wrap(base_map, "sha-m1")],
@@ -278,7 +265,6 @@ class PolicyUnitTests(unittest.TestCase):
                 self.assertEqual(interpreted, request)
                 self.assertIsNone(learning.applied_mapping_id)
 
-        # 2. Unpromoted approved mapping fails closed
         _, res_unprom = resolve_intake_learning(
             mk_raw("NB sealed 4402 nitrile radial bearing"),
             [wrap(base_map, "sha-m1", promoted=False)],
@@ -287,7 +273,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(res_unprom.resolved)
         self.assertEqual(res_unprom.reason_code, "incomplete_mapping_publication")
 
-        # 3. Near-match open-cage qualifier rejected
         _, res_nm = resolve_intake_learning(
             mk_raw("NB open-cage 4402 bearing"),
             [wrap(base_map, "sha-m1")],
@@ -296,7 +281,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(res_nm.resolved)
         self.assertEqual(res_nm.reason_code, "near_match_qualifier_conflict")
 
-        # 4. Cross-supplier collision rejected
         _, res_sup = resolve_intake_learning(
             mk_raw("NorthBay Industrial Fasteners 4402 sealed bearing"),
             [wrap(base_map, "sha-m1")],
@@ -305,7 +289,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(res_sup.resolved)
         self.assertEqual(res_sup.reason_code, "cross_supplier_collision")
 
-        # 5. Effective revocation v2 retires v1 without fallback
         revoked_v2 = IntakeAliasMapping(
             **{**base_map.to_dict(), "revision": 2, "supersedes_revision": 1, "approval_status": ApprovalStatus.REVOKED.value}
         )
@@ -317,7 +300,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(res_rev.resolved)
         self.assertEqual(res_rev.reason_code, "mapping_revoked")
 
-        # 6. Conflicting active mappings hold deterministically
         conflict_b = IntakeAliasMapping(
             **{**base_map.to_dict(), "mapping_id": "MAP-NB-4402-B", "canonical_sku": "BRG-4402-ALT"}
         )
@@ -419,7 +401,6 @@ class PolicyUnitTests(unittest.TestCase):
             raw_intake_text="NB sealed 4402 nitrile radial bearing",
         )
 
-        # 0. Valid active v1 bulletin resolves cleanly
         interp, r_ok = resolve_intake_learning(
             raw_req, [wrap(base_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1]
         )
@@ -428,7 +409,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertEqual(r_ok.applied_evidence_bulletin_id, "SUP-XREF-NB-4402")
         self.assertEqual(r_ok.applied_evidence_bulletin_version, 1)
 
-        # 1. Fake / nonexistent bulletin reference fails closed
         fake_map = replace(base_map, evidence_bulletin_id="FAKE-REF-99", evidence_bulletin_version=1)
         _, r_fake = resolve_intake_learning(
             raw_req, [wrap(fake_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1]
@@ -436,7 +416,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(r_fake.resolved)
         self.assertEqual(r_fake.reason_code, "missing_verified_bulletin_evidence")
 
-        # 2. Unrelated clause fails closed (even if present in a valid SHA-verified artifact!)
         bul_unrel = mk_bul(1, body_unrel, sha_unrel, doc_id="doc-nb-unrel")
         unrel_map = replace(
             base_map,
@@ -450,7 +429,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(r_unrel.resolved)
         self.assertEqual(r_unrel.reason_code, "unrelated_bulletin_clause")
 
-        # 3. Mismatched SHA-256 hash fails closed
         bad_sha_map = replace(base_map, evidence_artifact_sha256="0" * 64)
         _, r_sha = resolve_intake_learning(
             raw_req, [wrap(bad_sha_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1]
@@ -458,7 +436,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(r_sha.resolved)
         self.assertEqual(r_sha.reason_code, "bulletin_artifact_hash_mismatch")
 
-        # 4. Future-effective v2 does NOT invalidate active v1 early; once v2 is effective, v1 holds!
         bul_v2_future = mk_bul(2, body_v2, sha_v2, eff_from="2026-12-20T00:00:00Z", doc_id="doc-nb-v2")
         _, r_before_v2 = resolve_intake_learning(
             raw_req, [wrap(base_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1, bul_v2_future]
@@ -470,7 +447,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(r_after_v2.resolved)
         self.assertEqual(r_after_v2.reason_code, "backing_bulletin_superseded")
 
-        # 5. Contradictory duplicate bulletin versions fail closed (both on v1 and on effective v2)
         bul_v1_dup = mk_bul(1, body_v1 + "\nConflicting addendum.", hashlib.sha256((body_v1 + "\nConflicting addendum.").encode()).hexdigest(), doc_id="doc-nb-v1-alt")
         _, r_cont_v1 = resolve_intake_learning(
             raw_req, [wrap(base_map)], evaluated_at="2026-12-11T09:00:00Z", loaded_bulletins=[bul_v1, bul_v1_dup]
@@ -487,7 +463,6 @@ class PolicyUnitTests(unittest.TestCase):
         self.assertFalse(r_cont_v2.resolved)
         self.assertEqual(r_cont_v2.reason_code, "contradictory_duplicate_bulletin")
 
-        # 6. Prohibited or unclear mapping wording fails closed even when supplier & canonical SKU appear
         for label, bad_clause in [
             (
                 "prohibited",
@@ -557,7 +532,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         intake = ReturnsIntakeAgent(datapack_name=dp)
         evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
 
-        # 1. Upload base policy KB + record v1 revisions
         kb = steward.upload_base_policy(ROOT / "policies" / "base-returns-policy.md")
         self.assertTrue(kb["datapack_id"])
         for rev in initial_v1_revisions():
@@ -567,7 +541,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             else:
                 self.assertFalse(r["promoted"])
 
-        # 2. Capture & evaluate all 12 synthetic requests under v1
         v1_decision_shas: dict[str, str] = {}
         for req in initial_return_requests():
             intake.capture_intake(req)
@@ -575,7 +548,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             self.assertEqual(dec["run_state"], RunState.EVALUATED.value)
             v1_decision_shas[req.decision_id] = dec["decision_artifact_sha256"]
 
-        # Verify v1 initial outcomes on key cases
         auditor_v1 = AuditReplayAgent(datapack_name=dp)
         snap_v1 = auditor_v1.load_workspace_snapshot()
         by_id_v1 = {d["decision_id"]: d for d in snap_v1["decisions"]}
@@ -590,16 +562,13 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(by_id_v1["DEC-RET-0011"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertEqual(by_id_v1["DEC-RET-0012"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
 
-        # 3. Record human-approved v2 narrowing corrections
         for rev in corrective_v2_revisions():
             r = steward.record_exception_revision(rev)
             self.assertTrue(r["promoted"])
 
-        # 4. Full local Meko server restart!
         st_after = restart_meko()
         self.assertTrue(st_after.get("running"))
 
-        # 5. Fresh run AFTER restart must use v2 (LOT-2026-Q4-B excluded -> STANDARD_POLICY_RETURN)
         fresh = post_restart_v2_request()
         ReturnsIntakeAgent(datapack_name=dp).capture_intake(fresh)
         fresh_dec = ReturnsEvaluatorAgent(datapack_name=dp).evaluate_decision(
@@ -610,14 +579,12 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(fresh_dec["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
         self.assertEqual(fresh_dec["reason_code"], "lot_excluded_by_active_revision")
 
-        # 6. Independent auditor replays all decisions & verifies v1 preservation
         auditor = AuditReplayAgent(datapack_name=dp)
         replay = auditor.replay_decisions(reason="v2 narrowing replay test", replayed_at="2026-12-11T09:10:00Z")
         self.assertEqual(replay["total_replayed"], 13)
         self.assertEqual(replay["impacted_decision_ids"], ["DEC-RET-0002", "DEC-RET-0003", "DEC-RET-0009"])
         self.assertGreaterEqual(replay["stale_evidence_count"], 5)
 
-        # Verify historical v1 artifact SHA-256 is still intact & reconstructible from Meko
         audit_2 = auditor.reconstruct_decision_audit("DEC-RET-0002")
         self.assertTrue(audit_2["all_sha256_verified"])
         self.assertEqual(audit_2["historical_decisions"][0]["decision_artifact_sha256"], v1_decision_shas["DEC-RET-0002"])
@@ -625,7 +592,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(audit_2["replays"][-1]["delta_status"], ReplayDeltaStatus.IMPACTED_OUTCOME_CHANGED.value)
         self.assertEqual(audit_2["replays"][-1]["after"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
 
-        # 6b. Regression: newly effective v3 recorded AFTER original evaluation expands scope back to lots A and B
         v3_expand = SupplierExceptionRevision(
             exception_id="EXC-NB-402",
             revision=3,
@@ -655,17 +621,14 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             replayed_at="2026-12-11T10:05:00Z",
         )
         by_did_v3 = {r["decision_id"]: r for r in replay_v3["results"]}
-        # DEC-RET-0002 (lot B) must now be eligible again under EXC-NB-402 v3 (0% fee), while v1 artifact stays intact!
         self.assertEqual(by_did_v3["DEC-RET-0002"]["after"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
         self.assertEqual(by_did_v3["DEC-RET-0002"]["after"]["restocking_fee_pct"], 0)
         self.assertEqual(by_did_v3["DEC-RET-0002"]["after"]["applied_exception"]["revision"], 3)
         self.assertEqual(by_did_v3["DEC-RET-0002"]["delta_status"], ReplayDeltaStatus.UNCHANGED_STILL_COVERED.value)
         self.assertEqual(by_did_v3["DEC-RET-0002"]["before"]["decision_artifact_sha256"], v1_decision_shas["DEC-RET-0002"])
-        # DEC-RET-0003 (lot C) remains excluded under v3!
         self.assertEqual(by_did_v3["DEC-RET-0003"]["after"]["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
         self.assertEqual(by_did_v3["DEC-RET-0003"]["delta_status"], ReplayDeltaStatus.IMPACTED_OUTCOME_CHANGED.value)
 
-        # Verify generated audit report labels expired EXC-TP-220 v1 as EXPIRED (never ACTIVE)
         snap_after_v3 = auditor.load_workspace_snapshot()
         tp_rev = next(r for r in snap_after_v3["revisions"] if r["exception_id"] == "EXC-TP-220")
         self.assertTrue(tp_rev["is_expired"])
@@ -674,7 +637,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertIn("| `EXC-TP-220` | v1 | approved (EXPIRED) |", report["markdown"])
         self.assertNotIn("| `EXC-TP-220` | v1 | approved (ACTIVE) |", report["markdown"])
 
-        # 7. Verify Operator UI serves live Meko snapshot & audit reconstruction cleanly
         srv = create_server(host="127.0.0.1", port=0, datapack_name=dp)
         ui_port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -689,14 +651,12 @@ class LiveMekoIntegrationTests(unittest.TestCase):
                 urllib.request.urlopen(f"http://127.0.0.1:{ui_port}/api/snapshot", timeout=15).read().decode("utf-8")
             )
             self.assertEqual(snap_http["stats"]["total_decisions"], 13)
-            # After v3 re-included lot B (DEC-RET-0002), 2 decisions remain impacted (DEC-RET-0003, DEC-RET-0009)
             self.assertEqual(snap_http["stats"]["impacted_decisions"], 2)
             dec_http = json.loads(
                 urllib.request.urlopen(f"http://127.0.0.1:{ui_port}/api/decision/DEC-RET-0002", timeout=15).read().decode("utf-8")
             )
             self.assertTrue(dec_http["all_sha256_verified"])
 
-            # UI write hardening: non-JSON -> 415
             bad_ct = urllib.request.Request(
                 f"http://127.0.0.1:{ui_port}/api/replay",
                 data=b"reason=test",
@@ -707,7 +667,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
                 urllib.request.urlopen(bad_ct, timeout=5)
             self.assertEqual(ctx_415.exception.code, 415)
 
-            # UI write hardening: cross-origin -> 403
             bad_origin = urllib.request.Request(
                 f"http://127.0.0.1:{ui_port}/api/replay",
                 data=b"{}",
@@ -718,7 +677,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
                 urllib.request.urlopen(bad_origin, timeout=5)
             self.assertEqual(ctx_403.exception.code, 403)
 
-            # UI write hardening: invalid date/ID -> 400
             bad_rev = urllib.request.Request(
                 f"http://127.0.0.1:{ui_port}/api/revisions",
                 data=json.dumps({
@@ -745,8 +703,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-        # 8. Live Slice 1 end-to-end governed learning loop on Meko:
-        # messy intake holds -> operator approves & promotes scoped mapping -> fresh independent session resolves held-out paraphrase!
         messy_1 = ReturnRequest(
             decision_id="DEC-LEARN-HOLD-01",
             request_id="RMA-LEARN-01",
@@ -770,7 +726,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(hold_dec["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertFalse(hold_dec["learning_resolution"]["resolved"])
 
-        # Operator reviews hold and publishes approved, promoted scoped learning to Meko Collective Memory
         approved_map = IntakeAliasMapping(
             mapping_id="MAP-NB-4402-WH01",
             revision=1,
@@ -795,7 +750,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         map_rec = SupplierPolicyStewardAgent(datapack_name=dp).record_alias_mapping(approved_map)
         self.assertTrue(map_rec["promoted"])
 
-        # Fresh independent session evaluates held-out unseen paraphrase -> resolves via Meko Collective Memory!
         paraphrase_2 = ReturnRequest(
             decision_id="DEC-LEARN-PARA-02",
             request_id="RMA-LEARN-02",
@@ -820,12 +774,10 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(resolved_dec["learning_resolution"]["applied_mapping_id"], "MAP-NB-4402-WH01")
         self.assertIsNotNone(resolved_dec["learning_resolution"]["applied_meko_score"])
 
-        # Audit reconstruction includes the governed intake learning artifact & steward trace!
         audit_learn = auditor.reconstruct_decision_audit("DEC-LEARN-PARA-02")
         self.assertTrue(audit_learn["all_sha256_verified"])
         self.assertTrue(any("MAP-NB-4402-WH01" in a["role"] for a in audit_learn["verified_artifacts"]))
 
-        # Near-match raw paraphrase still fails closed!
         near_raw = ReturnRequest(
             decision_id="DEC-LEARN-NEAR-03",
             request_id="RMA-LEARN-03",
@@ -849,7 +801,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
         self.assertEqual(near_dec["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
         self.assertEqual(near_dec["reason_code"], "near_match_qualifier_conflict")
 
-        # 9. Dependency failure proof (fail-closed when Meko MCP is unreachable)
         fault_dec = ReturnsEvaluatorAgent(
             datapack_name=dp,
             mcp_url="http://127.0.0.1:17799/mcp",
@@ -874,11 +825,9 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
             auditor = AuditReplayAgent(datapack_name=dp)
 
-            # Seed active EXC-NB-402 v1 & v2 (lot A covered)
             steward.record_exception_revision(initial_v1_revisions()[0])
             steward.record_exception_revision(corrective_v2_revisions()[0])
 
-            # 1. Messy return held for missing evidence
             messy = ReturnRequest(
                 decision_id="DEC-BUL-HOLD-01",
                 request_id="RMA-BUL-01",
@@ -899,7 +848,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             d1 = evaluator.evaluate_decision(messy.decision_id, evaluated_at="2026-12-11T09:10:00Z", run_label="before-bul")
             self.assertEqual(d1["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
 
-            # 2. Reject a made-up bulletin reference on approval
             fake_map = IntakeAliasMapping(
                 mapping_id="MAP-NB-4402-BUL",
                 revision=1,
@@ -925,8 +873,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing_verified_bulletin_evidence"):
                 steward.record_alias_mapping(fake_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:12:00Z")
 
-            # Also upload a same-supplier unrelated bulletin (holiday shipping notice, NO BRG-4402-SEAL SKU!)
-            # Meko KB retrieves it from the bound document_id, and deterministic clause_supports_mapping rejects it!
             steward.upload_supplier_bulletin(
                 bulletin_id="SUP-XREF-UNREL-99",
                 version=1,
@@ -946,7 +892,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unrelated_bulletin_clause"):
                 steward.record_alias_mapping(unrel_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:13:00Z")
 
-            # Also upload a bulletin that explicitly prohibits mapping to BRG-4402-SEAL -> promotion must be blocked!
             steward.upload_supplier_bulletin(
                 bulletin_id="SUP-XREF-PROHIB-01",
                 version=1,
@@ -966,7 +911,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "prohibited_or_unclear_bulletin_clause"):
                 steward.record_alias_mapping(prohib_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:13:30Z")
 
-            # 3. Index bulletin v1 in Meko KB + immutable artifact and preview its exact supporting clause
             v1_clause = (
                 'NorthBay Precision Components (SUP-NORTHBAY) confirms that warehouse shorthand '
                 '"NorthBay 4402 nitrile lip bearing" maps strictly to canonical SKU BRG-4402-SEAL '
@@ -1004,13 +948,11 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             self.assertEqual(prev["artifact_sha256"], v1_res["artifact_sha256"])
             self.assertIn("BRG-4402-SEAL", prev["clause_excerpt"])
 
-            # 4. Approve & promote scoped learning bound to bulletin v1
             rec_map = steward.record_alias_mapping(valid_map, require_verified_bulletin=True, evaluated_at="2026-12-11T09:16:00Z")
             self.assertTrue(rec_map["promoted"])
             self.assertEqual(rec_map["mapping"]["evidence_document_id"], v1_res["document_id"])
             self.assertEqual(rec_map["mapping"]["evidence_artifact_sha256"], v1_res["artifact_sha256"])
 
-            # 5. Fresh independent session resolves differently worded return using both learning & bulletin v1
             para_1 = ReturnRequest(
                 decision_id="DEC-BUL-PARA-02",
                 request_id="RMA-BUL-02",
@@ -1038,7 +980,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             self.assertEqual(d2["learning_resolution"]["applied_evidence_artifact_sha256"], v1_res["artifact_sha256"])
             self.assertIn("BRG-4402-SEAL", d2["learning_resolution"]["applied_evidence_clause_excerpt"])
 
-            # 6. Activate bulletin v2 (superseding v1 effective 2026-12-11T10:00:00Z)
             v2_res = steward.upload_supplier_bulletin(
                 bulletin_id="SUP-XREF-NB-4402",
                 version=2,
@@ -1057,7 +998,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(v2_res["indexing_state"], "completed")
 
-            # New return after v2 effective_from goes back to review!
             para_post_v2 = ReturnRequest(
                 decision_id="DEC-BUL-POST-V2-03",
                 request_id="RMA-BUL-03",
@@ -1081,7 +1021,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             self.assertEqual(d3["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
             self.assertEqual(d3["reason_code"], "backing_bulletin_superseded")
 
-            # New replay at 10:10Z uses v2 evidence effective at replay time -> DEC-BUL-PARA-02 flips to HOLD_FOR_REVIEW!
             rep_v2 = auditor.replay_decisions(
                 decision_ids=["DEC-BUL-PARA-02"],
                 reason="Replay after bulletin v2 superseded v1",
@@ -1092,7 +1031,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
             self.assertEqual(r2["after"]["outcome"], DecisionOutcome.HOLD_FOR_REVIEW.value)
             self.assertEqual(r2["after"]["reason_code"], "backing_bulletin_superseded")
 
-            # 7. Restart local Meko, reopen earlier DEC-BUL-PARA-02, and verify original v1 clause & SHA-256!
             st_after = restart_meko()
             self.assertTrue(st_after.get("running"))
             audit_old = AuditReplayAgent(datapack_name=dp).reconstruct_decision_audit("DEC-BUL-PARA-02")
@@ -1107,7 +1045,6 @@ class LiveMekoIntegrationTests(unittest.TestCase):
                 any("Supplier Bulletin Evidence (SUP-XREF-NB-4402 v1)" in t["stage"] for t in audit_old["multi_agent_traces"])
             )
 
-            # 8. HTTP API check: /api/learnings rejects fake ref (400), /api/learnings/preview-evidence rejects superseded v1 (400)
             srv = create_server(host="127.0.0.1", port=0, datapack_name=dp)
             ui_port = srv.server_address[1]
             t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -1168,7 +1105,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             queue = yb.query_ops_followup_queue(dp_id)
             self.assertEqual([r["decision_id"] for r in queue], ["DEC-RET-0002", "DEC-RET-0003", "DEC-RET-0009"])
 
-            # Reconcile one impacted decision durably by primary key
             first = queue[0]
             rec = yb.mark_reconciled(
                 datapack_id=dp_id,
@@ -1192,7 +1128,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
         dp_id = "test-two-batch-dp"
         yb.reset_datapack(dp_id)
         try:
-            # Batch 1 (v2): DEC-RET-0002, DEC-RET-0003, DEC-RET-0009 impacted; DEC-RET-0013 unchanged
             snap_b1 = {
                 "datapack_id": dp_id,
                 "revisions": [],
@@ -1252,7 +1187,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             self.assertEqual(s1["replays_indexed"], 4)
             self.assertEqual(s1["ops_followup_open"], 3)
 
-            # Batch 2 (v3): DEC-RET-0002 resolved (not impacted); DEC-RET-0003 & 0009 still impacted; DEC-RET-0013 newly impacted!
             snap_b2 = {
                 "datapack_id": dp_id,
                 "revisions": [],
@@ -1310,7 +1244,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 ],
             }
             s2 = yb.sync_from_meko_snapshot(snap_b2)
-            # Both historical batches preserved (8 total replay rows), live queue deduplicated to 3!
             self.assertEqual(s2["replays_indexed"], 8)
             self.assertEqual(s2["ops_followup_open"], 3)
             queue = yb.query_ops_followup_queue(dp_id)
@@ -1338,14 +1271,12 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
             auditor = AuditReplayAgent(datapack_name=dp)
 
-            # Seed v1 revisions + all 12 starter requests
             for rev in initial_v1_revisions():
                 steward.record_exception_revision(rev)
             for req in initial_return_requests():
                 intake.capture_intake(req)
                 evaluator.evaluate_decision(req.decision_id, evaluated_at="2026-12-09T17:00:00Z", run_label="v1")
 
-            # Record ONLY EXC-NB-402 v2 narrowing (lot A only) + post-restart DEC-RET-0013 (lot B -> STANDARD_POLICY_RETURN)
             nb_v2 = corrective_v2_revisions()[0]
             steward.record_exception_revision(nb_v2)
             req_13 = post_restart_v2_request()
@@ -1354,7 +1285,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             self.assertEqual(dec_13["outcome"], DecisionOutcome.STANDARD_POLICY_RETURN.value)
             self.assertIsNone(dec_13["applied_exception"])
 
-            # Also add an unresolved raw-intake hold to confirm selective YSQL picks up unresolved aliases too
             raw_hold = ReturnRequest(
                 decision_id="DEC-RET-RAW-14",
                 request_id="RMA-RAW-14",
@@ -1379,7 +1309,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             yb.reset_datapack(dp_id)
             yb.sync_from_meko_snapshot(snap)
 
-            # 1. Selective replay for EXC-NB-402 v2 narrowing vs full replay
             sel_v2 = auditor.replay_with_ysql_checkpoint(
                 yb,
                 job_id="ybjob-sel-v2",
@@ -1391,7 +1320,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             )
             self.assertEqual(sel_v2["scope_mode"], "selective_ysql")
             self.assertEqual(sel_v2["job_status"], "COMPLETED")
-            # Skipped unrelated ValveCraft / BeltLine / ThermaPro / near-match SKUs!
             self.assertLess(sel_v2["candidate_count"], 14)
             self.assertIn("DEC-RET-0013", sel_v2["candidate_ids"])
             self.assertIn("DEC-RET-RAW-14", sel_v2["candidate_ids"])
@@ -1402,7 +1330,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 reason="Full v2 equivalence check",
                 replayed_at="2026-12-11T09:10:00Z",
             )
-            # Exact behavioral equivalence: global impacted set matches 100%
             self.assertEqual(sel_v2["impacted_decision_ids"], full_v2["impacted_decision_ids"])
             self.assertEqual(sel_v2["impacted_decision_ids"], ["DEC-RET-0002", "DEC-RET-0003"])
             full_v2_by_id = {r["decision_id"]: r for r in full_v2["results"]}
@@ -1413,7 +1340,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 self.assertEqual(r["after"]["reason_code"], fr["after"]["reason_code"])
                 self.assertEqual(r["delta_status"], fr["delta_status"])
 
-            # 2. Record EXC-NB-402 v3 expansion (lots A & B) and verify selective YSQL catches DEC-RET-0013!
             nb_v3 = SupplierExceptionRevision(
                 exception_id="EXC-NB-402",
                 revision=3,
@@ -1452,7 +1378,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 reason="Full v3 equivalence check",
                 replayed_at="2026-12-11T10:05:00Z",
             )
-            # Exact equivalence: both flag DEC-RET-0003 (still excluded) AND DEC-RET-0013 (newly eligible under v3)!
             self.assertEqual(sel_v3["impacted_decision_ids"], full_v3["impacted_decision_ids"])
             self.assertEqual(sel_v3["impacted_decision_ids"], ["DEC-RET-0003", "DEC-RET-0013"])
             sel_v3_by_id = {r["decision_id"]: r for r in sel_v3["results"]}
@@ -1461,7 +1386,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             self.assertEqual(sel_v3_by_id["DEC-RET-0002"]["after"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
             self.assertEqual(sel_v3_by_id["DEC-RET-0002"]["delta_status"], ReplayDeltaStatus.UNCHANGED_STILL_COVERED.value)
 
-            # 3. Verify automatic full_fallback when scope is uncertain or YSQL index is incomplete
             fb_broad = yb.select_replay_candidates(dp_id)
             self.assertEqual(fb_broad["scope_mode"], "full_fallback")
             self.assertEqual(fb_broad["fallback_reason"], "broad_or_uncertain_scope")
@@ -1499,20 +1423,18 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             evaluator = ReturnsEvaluatorAgent(datapack_name=dp)
             auditor = AuditReplayAgent(datapack_name=dp)
 
-            # Seed EXC-NB-402 v1 + 3 NorthBay decisions (lots A, B, C)
             steward.record_exception_revision(initial_v1_revisions()[0])
             for req in initial_return_requests()[:3]:
                 intake.capture_intake(req)
                 evaluator.evaluate_decision(req.decision_id, evaluated_at="2026-12-09T17:00:00Z", run_label="v1")
 
-            # Record v2 narrowing (lot A only) and sync to YSQL
             steward.record_exception_revision(corrective_v2_revisions()[0])
             snap = auditor.load_workspace_snapshot()
             dp_id = snap["datapack_id"]
             yb.reset_datapack(dp_id)
             yb.sync_from_meko_snapshot(snap)
 
-            # Controlled crash right at the vulnerable boundary: AFTER Meko write for DEC-RET-0002, BEFORE SQL ack!
+            # Simulate a crash between the Meko write and the SQL acknowledgment.
             def crash_on_second(did: str) -> None:
                 if did == "DEC-RET-0002":
                     raise RuntimeError("Simulated mid-batch crash after Meko write and before YSQL ack")
@@ -1529,7 +1451,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                     on_after_meko_before_sql_ack=crash_on_second,
                 )
 
-            # Inspect crashed checkpoint state in YSQL
             mid_job = yb.get_replay_job("ybjob-crash-proof")
             self.assertIsNotNone(mid_job)
             self.assertEqual(mid_job["status"], "RUNNING")
@@ -1544,7 +1465,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 yb.mark_replay_job_completed("ybjob-crash-proof", datapack_id=dp_id)
             self.assertEqual(yb.get_replay_job("ybjob-crash-proof"), mid_job)
 
-            # Record a NEWER v3 revision BEFORE resuming to prove the resumed job respects its frozen v2 snapshot!
             nb_v3 = SupplierExceptionRevision(
                 exception_id="EXC-NB-402",
                 revision=3,
@@ -1567,22 +1487,18 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             )
             steward.record_exception_revision(nb_v3)
 
-            # Resume job idempotently!
             resumed = auditor.replay_with_ysql_checkpoint(yb, resume_job_id="ybjob-crash-proof")
             self.assertEqual(resumed["job_status"], "COMPLETED")
             self.assertEqual(resumed["already_completed_count"], 1)
             self.assertEqual(resumed["reused_existing_meko_count"], 1)
             self.assertEqual(resumed["replayed_now_count"], 1)
-            # Frozen v2 snapshot preserved: DEC-RET-0002 & DEC-RET-0003 both impacted despite post-crash v3!
             self.assertEqual(resumed["impacted_decision_ids"], ["DEC-RET-0002", "DEC-RET-0003"])
 
-            # Verify ZERO duplicate Meko replay conversations for ybjob-crash-proof and ZERO skipped decisions!
             snap_after = auditor.load_workspace_snapshot()
             job_replays = [r for r in snap_after["replays"] if r["replay_batch_id"] == "ybjob-crash-proof"]
             self.assertEqual(sorted(r["decision_id"] for r in job_replays), ["DEC-RET-0001", "DEC-RET-0002", "DEC-RET-0003"])
             self.assertEqual(len(job_replays), 3)
 
-            # Live operator reconciliation against latest YSQL state + Meko evidence + idempotent retry
             self.assertEqual(yb.summary(dp_id)["ops_followup_open"], 2)
             rec1 = auditor.reconcile_decision_with_evidence(
                 yb,
@@ -1595,7 +1511,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             self.assertTrue(rec1["meko_reconciliation_sha256"])
             self.assertEqual(yb.summary(dp_id)["ops_followup_open"], 1)
 
-            # Audit reconstruction verifies Meko reconciliation artifact SHA-256 & trace
             audit_rec = auditor.reconstruct_decision_audit("DEC-RET-0002")
             self.assertTrue(audit_rec["all_sha256_verified"])
             self.assertEqual(len(audit_rec["reconciliations"]), 1)
@@ -1604,7 +1519,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 rec1["meko_reconciliation_sha256"],
             )
 
-            # Retry exact reconciliation -> idempotent, zero duplicate Meko records!
             rec2 = auditor.reconcile_decision_with_evidence(
                 yb,
                 decision_id="DEC-RET-0002",
@@ -1616,7 +1530,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             audit_rec_after = auditor.reconstruct_decision_audit("DEC-RET-0002")
             self.assertEqual(len(audit_rec_after["reconciliations"]), 1)
 
-            # Verify HTTP POST /api/reconcile + same-origin/JSON hardening
             srv = create_server(host="127.0.0.1", port=0, datapack_name=dp, yugabyte_config=cfg)
             ui_port = srv.server_address[1]
             t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -1637,7 +1550,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 self.assertFalse(resp_ok["idempotent_retry"])
                 self.assertEqual(yb.summary(dp_id)["ops_followup_open"], 0)
 
-                # Retry via HTTP -> idempotent_retry=True
                 req_retry = urllib.request.Request(
                     f"http://127.0.0.1:{ui_port}/api/reconcile",
                     data=json.dumps({
@@ -1655,7 +1567,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                     resp_ok["meko_reconciliation_sha256"],
                 )
 
-                # Cross-origin POST /api/reconcile -> 403
                 bad_origin = urllib.request.Request(
                     f"http://127.0.0.1:{ui_port}/api/reconcile",
                     data=json.dumps({"decision_id": "DEC-RET-0003", "note": "evil"}).encode("utf-8"),
@@ -1762,7 +1673,7 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             yb.reset_datapack(dp_id)
             yb.sync_from_meko_snapshot(snap)
 
-            # Interrupt after Meko write on DEC-YBUL-01 (before SQL ack)
+            # Interrupt the replay before SQL acknowledges the first Meko write.
             with self.assertRaisesRegex(RuntimeError, "crash on first"):
                 auditor.replay_with_ysql_checkpoint(
                     yb,
@@ -1777,11 +1688,9 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                     ),
                 )
 
-            # Verify frozen_bulletin_shas captured v1
             mid = yb.get_replay_job("ybjob-bul-freeze")
             self.assertEqual(mid["frozen_bulletin_shas"], [v1_bul["artifact_sha256"]])
 
-            # Activate post-crash bulletin v2 (effective BEFORE 09:30Z so it WOULD supersede v1 if not frozen!)
             steward.upload_supplier_bulletin(
                 bulletin_id="SUP-XREF-NB-4402",
                 version=2,
@@ -1798,7 +1707,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
                 effective_until="2027-03-31T23:59:59Z",
             )
 
-            # Resume interrupted job -> MUST use frozen v1 bulletin evidence (NOT post-crash v2)!
             resumed = auditor.replay_with_ysql_checkpoint(yb, resume_job_id="ybjob-bul-freeze")
             self.assertEqual(resumed["job_status"], "COMPLETED")
             self.assertEqual(resumed["reused_existing_meko_count"], 1)
@@ -1806,7 +1714,6 @@ class LiveYugabyteIndexTests(unittest.TestCase):
             for r in resumed["results"]:
                 self.assertEqual(r["after"]["outcome"], DecisionOutcome.APPROVE_EXCEPTION_RETURN.value)
 
-            # Brand-new replay at 09:35Z sees live v2 -> BOTH decisions flip to HOLD_FOR_REVIEW!
             fresh_rep = auditor.replay_with_ysql_checkpoint(
                 yb,
                 job_id="ybjob-bul-live-v2",

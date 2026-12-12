@@ -90,10 +90,8 @@ def _load_all_revisions_from_meko(
         conversation_id=conversation_id,
         agent_id=agent_id,
     )
-    # Cross-check Meko's promoted_memories store directly.
-    # Local Meko memory_get_all(promoted=True) returns newest 20 items (no page input).
-    # Never treat an unrecognized shape as verified; when total_pages > 1, verify older
-    # items via steward's explicit promotion write receipt + KB promoted-memory check.
+    # Meko returns the newest 20 promoted memories without a page parameter.
+    # Older entries need a steward receipt and a matching knowledge-base record.
     promoted_ids_page1: set[str] | None = None
     promoted_list_complete = False
     promoted_shape_valid = False
@@ -143,7 +141,6 @@ def _load_all_revisions_from_meko(
             if promoted_ids_page1 is not None and str(mem_id) in promoted_ids_page1:
                 is_promoted = True
             elif not promoted_list_complete:
-                # Beyond newest 20: require explicit steward promotion receipt + KB lookup
                 receipt_ok = bool(meta.get("promote_verified_at")) and str(mem_id) in set(
                     meta.get("promote_receipt_ids") or []
                 )
@@ -397,7 +394,7 @@ class SupplierPolicyStewardAgent:
         expected_sha = sha256_json(payload)
         session_id = f"exc-rev-{rev.exception_id}-v{rev.revision}-{expected_sha[:12]}"
 
-        # Start as pending so a partial/failed publication can NEVER authorize an exception
+        # Incomplete publications must stay pending to prevent early authorization.
         conv_id = client.create_conversation(
             datapack_id=dp_id,
             agent_id=self.agent_id,
@@ -475,7 +472,6 @@ class SupplierPolicyStewardAgent:
                 )
             promoted = True
 
-        # Update conversation metadata with resolved memory_id and explicit promotion receipt
         promote_receipt_ids = (
             sorted(set(promote_result.get("inserted_ids") or []) | set(promote_result.get("updated_ids") or []))
             if promote_result
@@ -593,7 +589,7 @@ class SupplierPolicyStewardAgent:
         filename = f"{bulletin_id}-v{version}-{body_sha[:12]}.md"
         session_id = f"bulletin-{bulletin_id}-v{version}-{body_sha[:12]}"
 
-        # Start as pending — never active until KB indexing succeeds and real document_id is bound!
+        # The bulletin stays pending until Meko indexes it and returns a verified document ID.
         conv_id = client.create_conversation(
             datapack_id=dp_id,
             agent_id=self.agent_id,
@@ -610,7 +606,6 @@ class SupplierPolicyStewardAgent:
             },
         )
 
-        # 1. Store original bulletin text as an immutable SHA-256 artifact
         text_art = client.artifact_put_text(
             datapack_id=dp_id,
             conversation_id=conv_id,
@@ -622,7 +617,6 @@ class SupplierPolicyStewardAgent:
         if text_art["content_hash"] != body_sha:
             raise MekoIntegrityError("Bulletin artifact SHA-256 mismatch.")
 
-        # 2. Index the exact original bytes in Meko's Knowledge Base and wait until state == completed
         with tempfile.TemporaryDirectory(prefix="meko-bulletin-") as tmpdir:
             tmp_file = Path(tmpdir) / filename
             tmp_file.write_text(cleaned_body, encoding="utf-8")
@@ -642,8 +636,6 @@ class SupplierPolicyStewardAgent:
                 f"Meko KB indexing did not complete for {bulletin_id} v{version}: state='{final_state}', detail={final_st}"
             )
 
-        # 3. Resolve the real Meko KB document_id via knowledgebase_search (verified against SHA-256 bytes!)
-        # Build a targeted query using the filename stem + bulletin id + first non-heading line
         body_lines = [ln.strip() for ln in cleaned_body.splitlines() if ln.strip() and not ln.strip().startswith("#")]
         probe_excerpt = body_lines[0][:140] if body_lines else cleaned_body[:140]
         probe_query = f"{Path(filename).stem} {bulletin_id} v{version} {sku} {probe_excerpt}"
@@ -664,7 +656,7 @@ class SupplierPolicyStewardAgent:
             chunk_text = str(hit.get("chunk_text") or "")
             if not doc_id:
                 continue
-            # Prefer hit whose Meko chunk header cites our exact uploaded filename stem AND matches artifact bytes verbatim
+            # Meko includes the uploaded filename stem in the chunk header.
             if clause_exists_in_artifact(chunk_text, cleaned_body):
                 if f"Document: {Path(filename).stem}" in chunk_text or not bound_doc_id:
                     bound_doc_id = doc_id
@@ -704,7 +696,6 @@ class SupplierPolicyStewardAgent:
             payload=manifest.to_dict(),
         )
 
-        # 4. Activate the bulletin version ONLY now that indexing completed & document_id + SHA-256 are bound
         client.update_conversation_metadata(
             datapack_id=dp_id,
             conversation_id=conv_id,
@@ -814,7 +805,6 @@ class SupplierPolicyStewardAgent:
             client, datapack_id=dp_id, conversation_id=conv_id, agent_id=self.agent_id
         )
 
-        # Verify bulletin version exists, is non-contradictory, effective, and non-superseded
         eval_dt = _parse_iso(eval_ts) or datetime.now(timezone.utc)
         contradictory = find_contradictory_bulletin_keys(loaded_bulletins)
         for item in loaded_bulletins:
@@ -864,7 +854,6 @@ class SupplierPolicyStewardAgent:
                 f"backing_bulletin_superseded: Supplier bulletin {bid} v{version} was superseded by {newer}; cannot approve new learning against superseded bulletin."
             )
 
-        # Query Meko Knowledge Base using existing knowledgebase_search helper
         search_q = (
             query
             or f"{mapping.source_phrase} {mapping.canonical_supplier_id} {mapping.canonical_supplier_name} {mapping.canonical_sku} {bid}"
@@ -888,7 +877,7 @@ class SupplierPolicyStewardAgent:
                 f"missing_verified_bulletin_evidence: Meko KB search returned no chunks from bound active document_id={b.document_id} for {bid} v{version}."
             )
 
-        # Verify full bulletin text has no contradicting prohibition/uncertainty before trusting any individual chunk
+        # A matching chunk can omit a conflicting clause elsewhere in the bulletin.
         doc_ok, doc_code, doc_detail = clause_supports_mapping(target.artifact_text, mapping)
         if not doc_ok:
             err_code = doc_code or "prohibited_or_unclear_bulletin_clause"
@@ -1336,7 +1325,6 @@ class ReturnsEvaluatorAgent:
                 },
             )
 
-            # 1. Load intake artifact directly from Meko (proving cross-agent handoff!)
             convs = client.list_all_conversations(
                 datapack_id=dp_id,
                 conversation_id=conv_id,
@@ -1365,7 +1353,6 @@ class ReturnsEvaluatorAgent:
             )
             raw_request = ReturnRequest.from_dict(intake_payload)
 
-            # 2. If intake has unresolved raw supplier/part wording, retrieve governed Meko learnings first
             learning_query = ""
             learning_score_by_mid: dict[str, float] = {}
             if not (raw_request.supplier_id.strip() and raw_request.sku.strip()):
@@ -1434,7 +1421,6 @@ class ReturnsEvaluatorAgent:
                     mode=learning_mode,
                 )
 
-            # 3. Live Meko retrieval for supplier exception revisions & base policy
             query = (
                 f"SUPPLIER_EXCEPTION {request.supplier_id} {request.supplier_name} "
                 f"{request.sku} {request.lot_code} {request.raw_intake_text} return restocking fee"
@@ -1495,7 +1481,6 @@ class ReturnsEvaluatorAgent:
                 )
             kb_citations = kb_citations[:6]
 
-            # 4. Load and SHA-256-verify ALL supplier exception revision artifacts from Meko
             loaded_revisions = _load_all_revisions_from_meko(
                 client,
                 datapack_id=dp_id,
@@ -1504,14 +1489,12 @@ class ReturnsEvaluatorAgent:
                 score_by_memory_id=score_by_mem_id,
             )
 
-            # 5. Deterministic typed policy evaluation (if unresolved raw intake held on learning, fail closed!)
             if not learning_res.resolved:
                 policy_res = evaluate_return_policy(
                     raw_request,
                     loaded_revisions,
                     evaluated_at=eval_ts,
                 )
-                # Preserve exact learning-resolution hold reason & summary
                 policy_res.outcome = DecisionOutcome.HOLD_FOR_REVIEW.value
                 policy_res.reason_code = learning_res.reason_code
                 policy_res.summary = learning_res.summary
@@ -1676,7 +1659,6 @@ class ReturnsEvaluatorAgent:
                 "decision_message_id": msg.get("message_id"),
             }
         except (MekoConnectionError, MekoIntegrityError) as exc:
-            # Explicit fail-closed result: NEVER fabricate evidence or auto-approve when Meko fails!
             return {
                 "record_type": "decision_record",
                 "decision_id": decision_id,
@@ -1805,7 +1787,6 @@ class AuditReplayAgent:
                     agent_id=self.agent_id,
                     content_hash=art_sha,
                 )
-                # Annotate live staleness relative to current approved revisions
                 applied = payload.get("applied_exception")
                 stale = False
                 superseded_by = None
@@ -1858,7 +1839,6 @@ class AuditReplayAgent:
         decisions.sort(key=lambda d: (d.get("decision_id", ""), d.get("evaluated_at", "")))
         replays.sort(key=lambda r: (r.get("decision_id", ""), r.get("replayed_at", "")))
 
-        # Index latest replay by decision_id
         latest_replay_by_decision: dict[str, dict[str, Any]] = {}
         for r in replays:
             latest_replay_by_decision[str(r.get("decision_id"))] = r
@@ -2018,7 +1998,6 @@ class AuditReplayAgent:
         latest_approved = latest_approved_revisions_by_exception(revisions, evaluated_at=now_iso)
         referenced_map_keys: set[tuple[str, int]] = set()
 
-        # Find all conversations belonging to this decision_id
         intake_convs = []
         decision_convs = []
         replay_convs = []
@@ -2155,7 +2134,6 @@ class AuditReplayAgent:
                     }
                 )
 
-        # Pull steward traces & artifacts for every referenced exception revision (v1 + v2)
         for key in sorted(referenced_rev_keys):
             lr = rev_by_key.get(key)
             if not lr:
@@ -2203,7 +2181,6 @@ class AuditReplayAgent:
                     "payload": lm.mapping.to_dict(),
                 }
             )
-            # Reconstruct & SHA-256-verify the original backing supplier bulletin (even after v2 supersedes v1 & restart!)
             ev_sha = lm.mapping.evidence_artifact_sha256
             ev_bid = lm.mapping.evidence_bulletin_id
             ev_ver = lm.mapping.evidence_bulletin_version
@@ -2302,7 +2279,6 @@ class AuditReplayAgent:
         batch_id = f"replay-{uuid.uuid4().hex[:8]}"
         client, dp_id, session_cid, convs = self._connect_and_list(batch_id)
 
-        # Load current live revisions & governed intake learnings from Meko (SHA-256 verified)
         live_revisions = _load_all_revisions_from_meko(
             client,
             datapack_id=dp_id,
@@ -2324,7 +2300,7 @@ class AuditReplayAgent:
         governing = effective_governing_revisions(live_revisions, evaluated_at=replay_ts)
         rev_by_key = {(r.revision.exception_id, r.revision.revision): r for r in live_revisions}
 
-        # Pick original (earliest) decision record per decision_id so v1 history is preserved cleanly
+        # Use the earliest decision as the immutable replay baseline.
         original_by_id: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         for c in sorted(convs, key=lambda x: x.get("created_at", "")):
             meta = c.get("metadata") or {}
@@ -2407,7 +2383,6 @@ class AuditReplayAgent:
                     mode="meko_semantic",
                 )
 
-            # Run live Meko search during replay for complete retrieval trace (memory + promoted KB)
             query = (
                 f"SUPPLIER_EXCEPTION {request.supplier_id} {request.supplier_name} "
                 f"{request.sku} {request.lot_code}"
@@ -2448,8 +2423,6 @@ class AuditReplayAgent:
                 for r in live_revisions
             ]
 
-            # Compare the immutable original request against policy effective at replay_ts
-            # (preserving original intake inputs and original historical v1 decision artifact).
             if not replay_learning.resolved:
                 replay_eval = evaluate_return_policy(
                     raw_request,
@@ -2705,7 +2678,6 @@ class AuditReplayAgent:
             client, datapack_id=dp_id, conversation_id=session_cid, agent_id=self.agent_id
         )
 
-        # Load earliest (original) decision record per decision_id from Meko
         original_by_id: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         existing_replays_for_job: dict[str, dict[str, Any]] = {}
         for c in sorted(convs, key=lambda x: x.get("created_at", "")):
@@ -2817,9 +2789,8 @@ class AuditReplayAgent:
             if did not in original_by_id:
                 raise ValueError(f"Frozen decision '{did}' is missing from datapack for replay job '{active_job_id}'.")
 
-            # Vulnerable-boundary idempotency check: if Meko ALREADY holds this (job_id, decision_id)
-            # replay artifact (from a crash right after Meko write and before SQL ack), verify & ack in SQL
-            # without writing any duplicate Meko memory/artifact/conversation!
+            # A crash can leave the replay in Meko before YugabyteDB acknowledges it.
+            # Reuse that result to complete the SQL checkpoint.
             if did in existing_replays_for_job:
                 ex = existing_replays_for_job[did]
                 existing_payload, _ = client.artifact_get_json(
@@ -3092,7 +3063,7 @@ class AuditReplayAgent:
                 "replay_memory_id": mem_id,
             }
 
-            # Test hook right at the vulnerable boundary: Meko write succeeded, SQL ack has NOT happened yet!
+            # Fault injection point between the Meko write and the SQL acknowledgment.
             if on_after_meko_before_sql_ack is not None:
                 on_after_meko_before_sql_ack(did)
 
@@ -3145,7 +3116,6 @@ class AuditReplayAgent:
         if not latest.get("impacted") and latest.get("reconciliation_state") == "RECONCILED_NO_ACTION":
             raise ValueError(f"Decision {decision_id} has no open follow-up action in latest batch {target_batch}.")
 
-        # Idempotent retry check
         if latest.get("reconciliation_state") == "RECONCILED_BY_OPS" and latest.get("meko_reconciliation_sha256"):
             return {
                 "idempotent_retry": True,
@@ -3159,7 +3129,6 @@ class AuditReplayAgent:
                 "meko_reconciliation_conversation_id": latest.get("meko_reconciliation_conversation_id"),
             }
 
-        # Check if Meko already holds a reconciliation event for this (target_batch, decision_id)
         existing_rec_conv = next(
             (
                 c

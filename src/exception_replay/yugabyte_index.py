@@ -120,8 +120,8 @@ class YugabyteOperationalIndex:
             "ON_ERROR_STOP=1",
             "-tA",
         ]
-        # Pass structured parameters as base64-encoded JSON via libpq -v binding (zero SQL interpolation).
-        # Avoid ARG_MAX issues for very large payloads by writing a psql \set only from base64 ASCII if needed.
+        # Parameters use base64 JSON and psql variable binding.
+        # Large payloads use a psql \set on stdin to stay below the OS argument limit.
         stdin_prefix = ""
         if params is not None:
             b64 = _b64_json(params)

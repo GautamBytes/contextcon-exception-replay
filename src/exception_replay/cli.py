@@ -66,7 +66,6 @@ def cmd_run_demo(args: argparse.Namespace) -> int:
                 "YugabyteDB required (--require-yugabyte) but ysqlsh was not found. "
                 "Set YUGABYTE_YSQLSH or pass --yb-ysqlsh."
             )
-        # Fail fast if YugabyteDB YSQL is not answering SQL queries
         YugabyteOperationalIndex(yb_cfg).wait_until_ready(timeout_seconds=10.0)
 
     print(f"[1/8] Ensuring official local Meko is running on 127.0.0.1:{port} (data_dir={data_dir})...")

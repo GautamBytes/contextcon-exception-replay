@@ -60,7 +60,7 @@ class SupplierExceptionRevision:
     part_description: str
     lot_scope: list[str]
     approval_status: str  # ApprovalStatus value
-    action: str  # e.g. APPROVE_EXCEPTION_RETURN
+    action: str
     restocking_fee_pct: int
     return_window_days: int
     bulletin_ref: str
@@ -111,8 +111,8 @@ class SupplierBulletinVersion:
     sku: str
     title: str
     filename: str
-    document_id: str  # Real Meko KB document_id UUID bound after indexing completes
-    document_key: str  # Meko KB document_key returned by upload
+    document_id: str  # Meko knowledge-base document ID resolved after indexing
+    document_key: str  # Upload key returned before the document ID is resolved
     artifact_sha256: str  # SHA-256 of immutable original bulletin text bytes
     effective_from: str
     effective_until: str
