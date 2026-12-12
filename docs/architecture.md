@@ -1,4 +1,4 @@
-# Exception Replay — Technical Architecture
+# Exception Replay technical architecture
 
 ## System Overview
 

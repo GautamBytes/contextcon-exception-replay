@@ -15,10 +15,10 @@ All evidence below was captured from live execution on macOS (Apple Silicon `dar
 ## 2. Independent Agent Execution vs. Deterministic Application Logic
 
 - **Independent Meko Agent Sessions** (verified distinct `agent_id`s & `conversation_id`s persisted in Meko):
-  1. `supplier-policy-steward` — uploads Base Policy KB, writes immutable revisions + promoted memories.
-  2. `returns-intake-agent` — captures synthetic replacement-part intakes as immutable Meko artifacts.
-  3. `returns-evaluator-agent` — independently opens a fresh MCP session, runs live `context_search`/`memory_search`/`artifact_get`, verifies `promoted_memories`, and records decision artifacts.
-  4. `audit-replay-agent` — reads `conversation_list`, pulls owner-scoped `conversation_get` traces across all agents, verifies SHA-256 artifacts, replays against current effective policy, and persists the Audit Report.
+  1. The `supplier-policy-steward` uploads the base policy to the knowledge base, writes immutable revisions, and promotes approved memories.
+  2. The `returns-intake-agent` captures synthetic replacement-part returns as immutable Meko artifacts.
+  3. The `returns-evaluator-agent` opens a fresh MCP session and calls `context_search`, `memory_search`, and `artifact_get`. It verifies `promoted_memories` and records the decision artifacts.
+  4. The `audit-replay-agent` calls `conversation_list` and the owner-scoped `conversation_get` to collect traces. It verifies artifact hashes, replays decisions under current policy, and saves the audit report.
 - **Deterministic Application Logic** (`src/exception_replay/policy.py`, `src/exception_replay/models.py`):
   - Strictly enforces exact `supplier_id`, exact `sku`, exact `lot_code` membership, verified promotion + approver metadata, effective-date precedence, effective revocations without fallback, contradictory-duplicate holds, and SHA-256 verification.
   - **No external LLM API is called** in the default no-key local demo.
@@ -57,9 +57,11 @@ PYTHONPATH=src python3 -m exception_replay.cli test-fault --decision-id DEC-RET-
 ```
 Result: `run_state="DEPENDENCY_FAILED"`, `outcome="HOLD_FOR_REVIEW"`, `applied_exception=null`.
 
-## 6. Automated Test Suite (17 / 17 Passing — Full Dual-Backend; 12 Passed / 5 Skipped Meko-Only)
+## 6. Automated test results for Meko and YugabyteDB
 
-Command (full Meko + live YugabyteDB YSQL):
+All 17 tests passed with both services running. In Meko-only mode, 12 passed and 5 YugabyteDB tests were skipped.
+
+Run the full suite with both services running.
 ```sh
 YUGABYTE_YSQLSH=/path/to/yugabyte-2026.1.3.2/bin/ysqlsh YUGABYTE_HOST=127.0.0.1 YUGABYTE_PORT=15439 YUGABYTE_TEST_SCHEMA=exception_replay_test \
   PYTHONPATH=src python3 -m unittest tests/test_exception_replay.py -v
@@ -94,7 +96,7 @@ Split: 6 separate seed holds created 8 governed mapping revisions (4 active appr
 | **Offline check** (Approved mappings offered directly to the same deterministic guards, Meko retrieval gate bypassed) | `49/50` | `25/26` | `1/26` | `0/30` | `25/50` | `87.5` |
 
 Honest framing:
-- Meko's contribution is **governed knowledge reuse across sessions** (durable shared memory, verified operator `memory_promote` gating, immutable SHA-256 artifacts, and cross-agent provenance)—not claiming Meko's retrieval gate outperformed the deterministic guards.
+- Meko gives agents shared access to approved mappings, their original SHA-256 artifacts, and the audit records. The offline comparison supplies the same mappings directly to the rules, and both runs scored `49/50`.
 - `0/30` false approvals is an observed result on the **30 curated synthetic negative cases**; `3.5 min/hold` is an explicit **synthetic assumption**.
 - Sole miss in both Arm C and the offline check: `EVAL-020` (`"ValveCraft 8810 brass check valve surplus stock return"`) triggered the cross-supplier `"surplus"` entity guard and held for review instead of resolving to `STANDARD_POLICY_RETURN` (retained intentionally with zero held-out tuning).
 

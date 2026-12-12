@@ -8,8 +8,8 @@ Capabilities:
 1. Durable relational index tables (`exception_revisions_idx`, `decisions_idx`, `replay_outcomes_idx`).
 2. Sound selective replay candidate queries covering previously matched decisions, previously
    denied/held decisions matching `(supplier_id, sku)` (including newly eligible v3 recoveries
-   like `DEC-RET-0013`), and unresolved raw-intake holds—with automatic fallback to full replay
-   whenever scope or index completeness is uncertain.
+   like `DEC-RET-0013`), and unresolved raw-intake holds. The query falls back to full replay
+   when it cannot establish the scope or confirm that the index is complete.
 3. Durable `replay_jobs` and `replay_job_items` checkpointing storing frozen rule/mapping SHA-256
    manifests and frozen candidate lists for idempotent crash/resume across the Meko-write / SQL-ack
    boundary.
